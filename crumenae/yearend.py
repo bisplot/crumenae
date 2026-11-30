@@ -189,6 +189,11 @@ def compute_year(ctx, prices: PriceService, year: int, wallets: Optional[List[Di
                 continue
             asset = all_assets.get(key)
             flags = list(reading.asset_flags.get(key, []))
+            if not amount.is_finite():   # e.g. a manual entry "NaN" saved by an older version
+                rows.append((year, w["id"], key, cutoff, dstr(amount), reading.source, None, None, None, None,
+                             json.dumps(flags + ["⛔ Invalid amount (not a number): correct the manual entry"],
+                                        ensure_ascii=False), now()))
+                continue
             pr = prices.price_at(asset, cutoff)
             value = amount * pr.price if pr.price is not None else None
             if pr.price is None:

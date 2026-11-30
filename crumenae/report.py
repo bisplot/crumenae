@@ -3,8 +3,6 @@ days held, and the files handed over to the tax return (folder
 crypto_report_TY<YYYY>/, see docs/REPORT_CONTRACT.md)."""
 from __future__ import annotations
 
-import csv
-import io
 import json
 from decimal import Decimal
 from pathlib import Path
@@ -16,7 +14,7 @@ from . import ledger, yearend
 from .adapters import get_adapter
 from .prices import PriceService
 from .timeutil import iso_utc
-from .util import D, ZERO, dstr, now, round_eur
+from .util import csv_text, D, ZERO, dstr, now, round_eur
 
 
 def _value_at(ctx, prices: PriceService, balances: Dict[str, Decimal], ts: int,
@@ -140,12 +138,7 @@ def build(ctx, year: int, portfolio: Optional[str] = None, prices: Optional[Pric
 # --- files -------------------------------------------------------------------------
 
 def _csv(header: List[str], rows: List[List[Any]]) -> str:
-    buf = io.StringIO()
-    writer = csv.writer(buf, lineterminator="\n")
-    writer.writerow(header)
-    for r in rows:
-        writer.writerow(["" if v is None else v for v in r])
-    return buf.getvalue()
+    return csv_text(header, rows)   # text cells made safe for spreadsheets (no formulas)
 
 
 def balances_csv(ctx, year: int, portfolio: Optional[str] = None) -> str:

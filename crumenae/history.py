@@ -220,6 +220,9 @@ def compute(ctx, prices: Optional[PriceService] = None, log: Logger = lambda m: 
             for k, v in bal.items():
                 if not v or k not in all_assets:
                     continue
+                if not v.is_finite():
+                    unpriced += 1      # an invalid stored amount is left out, never a NaN total
+                    continue
                 p = price_of.get(k, {}).get(d)
                 if p is None:
                     unpriced += 1
