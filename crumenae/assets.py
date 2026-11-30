@@ -131,6 +131,9 @@ def update_mapping(ctx, key: str, data: Dict[str, Any]) -> Dict[str, Any]:
     status = data.get("status", row["status"])
     if status not in STATUSES:
         raise ValueError("invalid status")
+    for field in ("coingecko_id", "binance_symbol", "symbol"):
+        if data.get(field) is not None and not isinstance(data.get(field), str):
+            raise ValueError(f"{field} must be text")
     cg = (data.get("coingecko_id", row["coingecko_id"]) or "").strip() or None
     bn = (data.get("binance_symbol", row["binance_symbol"]) or "").strip().upper() or None
     symbol = (data.get("symbol", row["symbol"]) or row["symbol"]).strip()[:24]

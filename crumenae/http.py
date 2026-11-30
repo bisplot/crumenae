@@ -44,12 +44,15 @@ class HttpError(Exception):
         self.url = url
 
 
+SECRET_PARAMS = ("apikey", "api_key", "api-key", "key", "signature", "x_cg_demo_api_key", "token", "access_token",
+                 "auth", "secret", "password", "x-api-key", "api_token")
+
+
 def _redact(url: str) -> str:
     """Hide API keys in error messages and logs."""
     parts = urllib.parse.urlsplit(url)
     q = urllib.parse.parse_qsl(parts.query, keep_blank_values=True)
-    q = [(k, "***" if k.lower() in ("apikey", "api_key", "api-key", "key", "signature", "x_cg_demo_api_key") else v)
-         for k, v in q]
+    q = [(k, "***" if k.lower() in SECRET_PARAMS else v) for k, v in q]
     # Keys carried in the path (e.g. https://bnb-mainnet.g.alchemy.com/v2/<key>): long opaque segments.
     path = "/".join("***" if re.fullmatch(r"[A-Za-z0-9_-]{24,}", seg) else seg for seg in parts.path.split("/"))
     return urllib.parse.urlunsplit(parts._replace(path=path, query=urllib.parse.urlencode(q)))

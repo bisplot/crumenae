@@ -6,7 +6,7 @@
   const $ = (sel) => document.querySelector(sel);
   const SVGNS = 'http://www.w3.org/2000/svg';
   const COLORS = ['--c1', '--c2', '--c3', '--c4', '--c5', '--c6', '--c7', '--c8'];
-  const state = { portfolio: '', status: null, jobTimer: null, page: null };
+  const state = { portfolio: '', status: null, jobTimer: null, page: null, routeSeq: 0 };
 
   // ---------------------------------------------------------------- DOM helpers
   function build(node, attrs, children) {
@@ -1002,7 +1002,7 @@
       showAlch();
       const visible = el('input', { type: 'checkbox', checked: !n.hidden, disabled: n.wallets > 0, title: n.wallets ? 'Wallets use this network' : 'Show in the Wallets list' });
       const rpcName = `rpc_url:${n.id}`;
-      const rpc = familyOf(n) === 'evm' ? el('input', { type: 'password', autocomplete: 'off', placeholder: cfg.secrets[rpcName] && cfg.secrets[rpcName].source ? 'saved' : (n.rpc_url || 'optional'), style: 'width:100%' }) : null;
+      const rpc = familyOf(n) === 'evm' ? el('input', { type: 'password', autocomplete: 'off', placeholder: cfg.secrets[rpcName] && cfg.secrets[rpcName].source ? 'saved' : (n.rpc_url_default || 'optional'), style: 'width:100%' }) : null;
       if (rpc) rpc.dataset.secret = rpcName;
       const mark = () => { netEdits[n.id] = { provider: pSel.value, alchemy_network: alch.value.trim(), hidden: !visible.checked }; };
       pSel.addEventListener('change', () => { showAlch(); mark(); });
@@ -1031,7 +1031,7 @@
       f.alchemy_network.placeholder = 'gnosis-mainnet'; f.native_symbol.placeholder = 'XDAI'; f.native_decimals.placeholder = 'auto';
       f.native_coingecko.placeholder = 'xdai'; f.native_binance.placeholder = 'optional';
       f.tx_url.placeholder = 'https://gnosisscan.io/tx/{tx}'; f.address_url.placeholder = 'https://gnosisscan.io/address/{address}';
-      f.coingecko_platform.placeholder = 'xdai'; f.rpc_url.placeholder = 'optional, for the 31/12 check';
+      f.coingecko_platform.placeholder = 'xdai'; f.rpc_url.placeholder = 'optional, for the 31/12 check'; f.rpc_url.type = 'password'; f.rpc_url.autocomplete = 'off';
       f.bech32_prefix.placeholder = 'e.g. cosmos, osmo'; f.native_denom.placeholder = 'e.g. uatom, uosmo';
       if (n) {
         f.id.value = n.id; f.id.disabled = true; f.name.value = n.name || ''; f.chain_id.value = n.chain_id ?? '';
@@ -1040,7 +1040,7 @@
         f.native_symbol.value = nat.symbol || ''; f.native_name.value = nat.name || ''; f.native_decimals.value = nat.decimals ?? '';
         f.native_coingecko.value = nat.coingecko || ''; f.native_binance.value = nat.binance || '';
         f.tx_url.value = n.tx_url || ''; f.address_url.value = n.address_url || ''; f.coingecko_platform.value = n.coingecko_platform || '';
-        f.rpc_url.value = n.rpc_url || ''; l2.checked = Boolean(n.l2);
+        f.rpc_url.value = ''; if (n.rpc_url_set) f.rpc_url.placeholder = 'saved (leave empty to keep)'; l2.checked = Boolean(n.l2);
         f.bech32_prefix.value = n.bech32_prefix || ''; f.native_denom.value = n.native_denom || '';
       }
       const evmBox = el('div', { class: 'form' }, el('div', { class: 'form-row' }, field('Chain id', f.chain_id, 'From chainlist.org'), field('Alchemy name', f.alchemy_network, 'Only for an Alchemy provider')),
@@ -1224,10 +1224,16 @@
     document.querySelectorAll('#nav a').forEach((a) => a.classList.toggle('active', a.dataset.page === page));
     $('#page-title').textContent = PAGES[page][0];
     document.title = `${PAGES[page][0]} · Crumenae`;
-    const root = $('#page');
-    if (!root.children.length) fill(root, el('p', { class: 'muted', text: 'Loading…' }));
-    try { await PAGES[page][1](root, params); }
-    catch (e) { fill(root, card('Something went wrong', null, el('p', { class: 'neg', text: e.message }))); }
+    // Each navigation renders into its own view; only the latest one is shown. A slower earlier
+    // navigation (or portfolio switch) that finishes last is dropped instead of covering the newer page.
+    const seq = ++state.routeSeq;
+    const host = $('#page');
+    if (state.arrived || !host.children.length) fill(host, el('p', { class: 'muted', text: 'Loading…' }));
+    const view = el('div', { class: 'page-view' });
+    try { await PAGES[page][1](view, params); }
+    catch (e) { fill(view, card('Something went wrong', null, el('p', { class: 'neg', text: e.message }))); }
+    if (seq !== state.routeSeq) return;
+    fill(host, view);
   }
 
   // ---------------------------------------------------------------- theme (dark-first, see docs/BRAND.md)

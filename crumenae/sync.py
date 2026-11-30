@@ -46,7 +46,7 @@ def sync_wallet(ctx, wallet: Dict[str, Any], log: Callable[[str], None], full: b
     if warnings:
         summary = warnings[0][:300] + (f" (+{len(warnings) - 1} more)" if len(warnings) > 1 else "")
     ctx.db.execute("UPDATE wallets SET last_sync_at=?, last_error=NULL, last_warning=? WHERE id=?",
-                   (now(), summary, wallet["id"]))
+                   (now(), ctx.redact(summary) if summary else None, wallet["id"]))
     log(f"{wallet['label']}: {added} new movements, {sum(1 for v in balances.values() if v)} assets held now")
     return added
 
@@ -132,12 +132,13 @@ def run_sync(ctx, log: Callable[[str], None], wallet_ids: Optional[List[int]] = 
                 sync_wallet(ctx, w, log, full)
             except (AdapterError, HttpError, ValueError, KeyError) as e:
                 errors += 1
-                ctx.db.execute("UPDATE wallets SET last_error=? WHERE id=?", (str(e)[:500], w["id"]))
+                ctx.db.execute("UPDATE wallets SET last_error=? WHERE id=?", (ctx.redact(e)[:500], w["id"]))
                 ctx.log(str(e), "error", w["id"])
                 log(f"{w['label']}: ✖ {e}")
             except Exception as e:  # keep going with the other wallets
                 errors += 1
-                ctx.db.execute("UPDATE wallets SET last_error=? WHERE id=?", (f"internal error: {e}"[:500], w["id"]))
+                ctx.db.execute("UPDATE wallets SET last_error=? WHERE id=?",
+                               (ctx.redact(f"internal error: {e}")[:500], w["id"]))
                 ctx.log(traceback.format_exc(), "error", w["id"])
                 log(f"{w['label']}: ✖ internal error: {e}")
         lookup_unknown_tokens(ctx, prices, log)
@@ -356,12 +357,15 @@ class JobRunner:
             job = Job(kind)
             self.current = job
 
+        def log(line: str) -> None:
+            job.log(self.ctx.redact(line))
+
         def target() -> None:
             try:
-                job.result = fn(job.log)
+                job.result = fn(log)
             except Exception as e:
-                job.error = str(e)
-                job.log(f"✖ {e}")
+                job.error = self.ctx.redact(e)
+                log(f"✖ {e}")
                 self.ctx.log(traceback.format_exc(), "error")
             finally:
                 job.finished_at = now()

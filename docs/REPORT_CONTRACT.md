@@ -70,6 +70,10 @@ asset_in, qty_in, asset_out, qty_out, fee_asset, fee_qty, value_eur, from_addres
 
 ## Year-end report folder: `<data>/reports/crypto_report_TY<YYYY>/`
 
+For one portfolio the folder is `crypto_report_TY<YYYY>_<portfolio>/`, the portfolio name in
+lower case with other characters turned into `-` (e.g. `crypto_report_TY2025_client-a/`).
+EUR values in `year_end_balances.csv` have 2 decimals, as in the exports.
+
 ### `rw_crypto.csv`
 
 One row per wallet held during the year, ordered by RW slot.

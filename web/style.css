@@ -52,6 +52,7 @@ code, .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monosp
 .topbar-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .select-inline { display: flex; align-items: center; gap: 8px; }
 .page { display: grid; gap: 16px; }
+.page-view { display: grid; gap: 16px; min-width: 0; }
 
 /* cards & grid */
 .card {
