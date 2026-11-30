@@ -219,7 +219,64 @@ class Database:
             self._remove_staking()
         if self.get_meta("blockchair_default_v1") is None:
             self._leave_trezor()
+        self._repair_settings()
         self.set_meta("schema_version", str(SCHEMA_VERSION))
+
+    def _repair_settings(self) -> None:
+        """Values that older versions let in but that break the app (Settings page, year-end,
+        report): an IC rate that is not a finite number in [0, 0.1], providers that are not valid,
+        rate limits with non-finite numbers, manual balances that are not finite numbers. Removed on
+        every open (cheap, idempotent); what was repaired is noted in meta "settings_repaired"."""
+        import json
+        import math
+        from . import providers as providers_mod
+        from .util import valid_ic_rate
+        fixed = []
+
+        def load(key):
+            row = self.conn.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
+            if not row:
+                return None, False
+            try:
+                return json.loads(row[0]), True
+            except ValueError:
+                return None, True
+
+        with self.tx():
+            value, present = load("ic_rate")
+            if present and valid_ic_rate(value) is None:
+                self.conn.execute("DELETE FROM settings WHERE key='ic_rate'")
+                fixed.append(f"IC rate {value!r} reset to the default")
+            value, present = load("providers")
+            if present:
+                good = [p for p in value if isinstance(p, dict) and p.get("type") in providers_mod.TYPES
+                        and p.get("id") and p.get("name") and str(p.get("base_url") or "").startswith(("https://", "http://"))
+                        ] if isinstance(value, list) else []
+                if not isinstance(value, list) or len(good) != len(value):
+                    self.conn.execute("UPDATE settings SET value=? WHERE key='providers'", (json.dumps(good),))
+                    fixed.append(f"{(len(value) if isinstance(value, list) else 1) - len(good)} invalid provider(s) removed")
+            value, present = load("rate_limits")
+            if present:
+                def finite(lim):
+                    return isinstance(lim, dict) and all(
+                        lim.get(k) is None or (isinstance(lim.get(k), (int, float)) and math.isfinite(lim[k]) and lim[k] > 0)
+                        for k in ("rate", "per_day"))
+                good = {k: v for k, v in value.items() if finite(v)} if isinstance(value, dict) else {}
+                if not isinstance(value, dict) or len(good) != len(value):
+                    self.conn.execute("UPDATE settings SET value=? WHERE key='rate_limits'", (json.dumps(good),))
+                    fixed.append("invalid call limits removed")
+            # Manual balances that are not numbers stay (the year-end flags them "⛔ Invalid amount" and
+            # the wallet is incomplete until corrected: never dropped silently); only the live balance
+            # derived from them is cleared, so the Dashboard total is not NaN.
+            self.conn.execute("DELETE FROM current_balances WHERE lower(amount) LIKE '%nan%' OR lower(amount) LIKE '%inf%'")
+            bad = self.conn.execute("SELECT COUNT(*) FROM snapshots WHERE source='manual' AND "
+                                    "(lower(amount) LIKE '%nan%' OR lower(amount) LIKE '%inf%')").fetchone()[0]
+            if bad and self.get_meta("invalid_manual_noted") != str(bad):
+                self.set_meta("invalid_manual_noted", str(bad))
+                fixed.append(f"{bad} manual balance(s) are not numbers: correct them (Year-end, ⛔ Invalid amount)")
+            if fixed:
+                self.set_meta("settings_repaired", "; ".join(fixed))
+                self.set_meta("yearend_stale", "invalid values repaired: recompute the year-end")
 
     TREZOR_PROVIDERS = ("blockbook_doge", "blockbook_bch")
 

@@ -1,11 +1,14 @@
 """Small helpers shared by every module: decimals, JSON, time."""
 from __future__ import annotations
 
+import csv
 import decimal
+import io
 import json
+import re
 import time
-from decimal import Decimal
-from typing import Any, Optional
+from decimal import Decimal, InvalidOperation
+from typing import Any, Iterable, List, Optional
 
 # Token amounts can have 18 decimals and 10+ integer digits: keep plenty of precision.
 decimal.DefaultContext.prec = 60
@@ -62,3 +65,38 @@ def round_eur(value: Optional[Decimal]) -> Optional[Decimal]:
     if value is None:
         return None
     return value.quantize(Decimal("0.01"), rounding=decimal.ROUND_HALF_UP)
+
+
+def valid_ic_rate(value: Any) -> Optional[Decimal]:
+    """The IC rate as a Decimal if it is a finite number between 0 and 0.1 (0.002 = 0.2%), else None.
+    A comma decimal ("0,002") is accepted."""
+    try:
+        rate = Decimal(str(value).strip().replace(",", "."))
+    except (InvalidOperation, ValueError):
+        return None
+    return rate if rate.is_finite() and Decimal(0) <= rate <= Decimal("0.1") else None
+
+
+_PLAIN_NUMBER = re.compile(r"^[+-]?\d+(\.\d+)?([eE][+-]?\d+)?$")
+_FORMULA_START = ("=", "+", "-", "@", "\t", "\r")
+
+
+def csv_cell(value: Any) -> Any:
+    """A CSV cell that a spreadsheet will not run as a formula: text starting with = + - @ (or a
+    tab/CR) gets a leading apostrophe, as OWASP recommends. Plain numbers ("-1.5") are left as they
+    are, so amounts keep their sign and stay numbers."""
+    if value is None:
+        return ""
+    if isinstance(value, str) and value.startswith(_FORMULA_START) and not _PLAIN_NUMBER.match(value):
+        return "'" + value
+    return value
+
+
+def csv_text(header: List[str], rows: Iterable[List[Any]]) -> str:
+    """CSV text for exports and reports, every cell through csv_cell()."""
+    buf = io.StringIO()
+    writer = csv.writer(buf, lineterminator="\n")
+    writer.writerow([csv_cell(h) for h in header])
+    for r in rows:
+        writer.writerow([csv_cell(v) for v in r])
+    return buf.getvalue()

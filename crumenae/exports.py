@@ -9,8 +9,6 @@ EUR values have 2 decimals, dates are ISO 8601 in the fiscal time zone.
 """
 from __future__ import annotations
 
-import csv
-import io
 from collections import OrderedDict
 from decimal import Decimal
 from pathlib import Path
@@ -18,7 +16,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from . import assets as assets_mod
 from . import yearend
-from .util import D, ZERO, dstr, round_eur
+from .util import csv_text, D, ZERO, dstr, round_eur
 
 WALLET_COLUMNS = ["wallet", "network", "address", "platform"]
 BALANCE_COLUMNS = ["wallet", "network", "asset", "quantity", "price_eur", "value_eur", "price_source"]
@@ -28,12 +26,7 @@ TX_TYPES = ("buy", "sell", "swap", "transfer_in", "transfer_out", "reward", "air
 
 
 def _csv(header: List[str], rows: List[List[Any]]) -> str:
-    buf = io.StringIO()
-    writer = csv.writer(buf, lineterminator="\n")
-    writer.writerow(header)
-    for r in rows:
-        writer.writerow(["" if v is None else v for v in r])
-    return buf.getvalue()
+    return csv_text(header, rows)   # text cells made safe for spreadsheets (no formulas)
 
 
 def _eur(value: Optional[Decimal]) -> Optional[str]:

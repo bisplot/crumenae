@@ -8,6 +8,7 @@ server never approves).
 from __future__ import annotations
 
 import json
+import math
 import mimetypes
 import re
 import secrets as _random
@@ -18,7 +19,7 @@ import threading
 import sys
 import traceback
 import urllib.parse
-from decimal import Decimal, InvalidOperation
+from decimal import InvalidOperation
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -33,7 +34,7 @@ from .prices import PriceService
 from .secrets import KNOWN as KNOWN_SECRETS
 from .settings import DEFAULTS
 from .timeutil import FiscalCalendar
-from .util import D, dstr, dumps, now
+from .util import D, dstr, dumps, now, valid_ic_rate
 
 
 class ApiError(Exception):
@@ -140,9 +141,12 @@ class App:
             raise ApiError(400, "expected an object")
         s = self.ctx.settings
         affects_yearend = []
+        clean: Dict[str, Any] = {}   # every key is checked first: a request with one bad key stores nothing
         for key, value in body.items():
             if key not in DEFAULTS:
                 raise ApiError(400, f"unknown setting '{key}'")
+            if key == "providers":
+                raise ApiError(400, "providers are managed in Settings → API providers (/api/providers)")
             if key in ("timezone", "fiscal_year_end"):
                 tz = value if key == "timezone" else s.get("timezone")
                 fy = value if key == "fiscal_year_end" else s.get("fiscal_year_end")
@@ -165,15 +169,13 @@ class App:
                 else:
                     value = int(value)
             elif key == "ic_rate":
-                try:
-                    if not Decimal(str(value)) >= 0:
-                        raise InvalidOperation
-                except InvalidOperation:
-                    raise ApiError(400, "ic_rate must be a number")
-                value = str(value)
+                rate = valid_ic_rate(value)
+                if rate is None:
+                    raise ApiError(400, "IC rate must be a number between 0 and 0.1 (0.002 = 0.2%)")
+                value = str(rate)
             elif key == "snapshot_tolerance_seconds":
-                if not str(value).isdigit():
-                    raise ApiError(400, "tolerance must be seconds")
+                if not str(value).isdigit() or int(value) > 86400:
+                    raise ApiError(400, "tolerance must be seconds (at most 86400, a day)")
                 value = int(value)
             elif key in ("value_transactions", "auto_snapshot"):
                 value = bool(value)
@@ -194,6 +196,8 @@ class App:
                             raise ApiError(400, f"cannot override '{k}'")
                         if k in ("explorer_api", "rpc_url") and v and not str(v).startswith(("https://", "http://")):
                             raise ApiError(400, f"{nid}.{k} must be a URL")
+            clean[key] = value
+        for key, value in clean.items():
             if key in YEAREND_SETTINGS and value != s.get(key):
                 affects_yearend.append(key.replace("_", " "))
             s.set(key, value)
@@ -668,9 +672,11 @@ class App:
                 infos.append(info)
                 key = info.key
             try:
-                amount = D(e.get("amount"))
+                amount = D(str(e.get("amount", "")).strip().replace(",", "."))
             except InvalidOperation:
-                raise ApiError(400, f"invalid amount for {key}")
+                amount = None
+            if amount is None or not amount.is_finite() or amount < 0:
+                raise ApiError(400, f"amount of {e.get('symbol') or key} must be a number ≥ 0")
             rows.append((w["id"], ts, key, dstr(amount), "manual", str(e.get("note", ""))[:200]))
         assets_mod.upsert(self.ctx, infos)
         with self.ctx.db.tx():
@@ -828,6 +834,8 @@ def _clean_rate_limits(value: Any, valid: Optional[set] = None) -> Dict[str, Dic
             try:
                 num = float(str(v).replace(",", "."))
             except ValueError:
+                raise ApiError(400, f"{sid}.{k} must be a number")
+            if not math.isfinite(num):
                 raise ApiError(400, f"{sid}.{k} must be a number")
             if num <= 0 or (k == "per_day" and num != int(num)):
                 raise ApiError(400, f"{sid}.{k} must be a positive {'whole ' if k == 'per_day' else ''}number")
