@@ -14,9 +14,9 @@ from . import providers as providers_mod
 from .paths import CONFIG_DIR
 
 _ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{1,31}$")
-OVERRIDABLE = ("explorer_api", "explorer_key", "rpc_url", "chainid_param")
+OVERRIDABLE = ("explorer_api", "explorer_key", "chainid_param")   # rpc_url: a secret "rpc_url:<id>" (it may carry a key)
 # Settings a built-in network accepts from the Networks table.
-EDITABLE = ("provider", "alchemy_network", "hidden") + OVERRIDABLE
+EDITABLE = ("provider", "alchemy_network", "hidden", "rpc_url") + OVERRIDABLE
 
 
 def apply_provider(cfg: Dict[str, Any], provider: Optional[Dict[str, Any]]) -> None:
@@ -62,6 +62,11 @@ class Network:
 
     def public(self) -> Dict[str, Any]:
         out = {k: v for k, v in self.cfg.items() if not k.startswith("_")}
+        # Never send an RPC URL to the page (it may carry a key): only whether one is saved.
+        rpc = out.pop("rpc_url", None)
+        out["rpc_url_set"] = bool(self.cfg.get("rpc_url_set") or (rpc and not self.builtin))
+        if self.builtin and rpc:
+            out["rpc_url_default"] = rpc     # a public endpoint from networks.json, not a user's URL
         out.update(id=self.id, kind=self.kind, builtin=self.builtin, family=self.family)
         return out
 
@@ -152,7 +157,7 @@ class NetworkRegistry:
             raise ValueError("native_symbol is required")
         explorer_api = str(data.get("explorer_api", "")).strip()
         rpc_url = str(data.get("rpc_url", "")).strip()
-        if not explorer_api and not rpc_url:
+        if not explorer_api and not rpc_url and not (self.secrets and self.secrets.get(f"rpc_url:{nid}")):
             raise ValueError("give at least an explorer API URL or an RPC URL")
         for url in (explorer_api, rpc_url):
             if url and not url.startswith(("https://", "http://")):
@@ -176,12 +181,25 @@ class NetworkRegistry:
                 "binance": str(data.get("native_binance", "")).strip().upper() or None,
             },
         }
+        self._keep_rpc_secret(nid, cfg)
         self.db.execute(
             "INSERT INTO custom_networks(id, config) VALUES(?, ?) "
             "ON CONFLICT(id) DO UPDATE SET config=excluded.config",
             (nid, json.dumps(cfg)),
         )
         return Network(nid, cfg, builtin=False)
+
+    def _keep_rpc_secret(self, nid: str, cfg: Dict[str, Any]) -> None:
+        """An archive RPC URL often carries a key: it goes to the secret store ("rpc_url:<id>", read
+        first by the adapters), never into the network's config. Empty on an update = keep it."""
+        rpc = str(cfg.pop("rpc_url", "") or "")
+        if self.secrets is None:
+            if rpc:
+                cfg["rpc_url"] = rpc
+            return
+        if rpc:
+            self.secrets.set(f"rpc_url:{nid}", rpc)
+        cfg["rpc_url_set"] = bool(rpc or self.secrets.get(f"rpc_url:{nid}"))
 
     add_custom_evm = add_custom   # name used by version 0.1
 
@@ -236,6 +254,7 @@ class NetworkRegistry:
         for url in (cfg["tx_url"], cfg["address_url"]):
             if url and not url.startswith(("https://", "http://")):
                 raise ValueError("explorer links must start with https://")
+        self._keep_rpc_secret(nid, cfg)
         self.db.execute(
             "INSERT INTO custom_networks(id, config) VALUES(?, ?) "
             "ON CONFLICT(id) DO UPDATE SET config=excluded.config",
@@ -248,3 +267,5 @@ class NetworkRegistry:
         if used:
             raise ValueError("network is used by wallets; delete them first")
         self.db.execute("DELETE FROM custom_networks WHERE id=?", (network_id,))
+        if self.secrets is not None:
+            self.secrets.delete(f"rpc_url:{network_id}")

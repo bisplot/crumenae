@@ -492,7 +492,8 @@ value at the moment of the transaction. Details: [docs/REPORT_CONTRACT.md](docs/
 ## Reports
 
 Year-end → **Write report folder** (or `python3 -m crumenae report 2025`) creates
-`data/reports/crypto_report_TY2025/`:
+`data/reports/crypto_report_TY2025/` (for one portfolio, e.g. "Client A":
+`crypto_report_TY2025_client-a/`, so the full report is never overwritten):
 
 | File | Content |
 |---|---|
@@ -516,7 +517,9 @@ holds the brand guideline. No code change is needed.
   keychain is available, and reports. Back it up; Settings → Reset (or deleting it) starts over.
 - The server listens on `127.0.0.1` only, rejects foreign `Host` headers and requires a custom
   header on every change, so other websites cannot drive it.
-- API keys are never sent to the browser. Use read-only exchange keys.
+- API keys are never sent to the browser, and neither are archive node URLs (they often carry a
+  key, so they are stored with the keys). Saved keys are masked (`***`) in error messages, the
+  log and the report's evidence. Use read-only exchange keys.
 
 ## Command line
 

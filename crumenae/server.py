@@ -37,6 +37,14 @@ from .timeutil import FiscalCalendar
 from .util import D, dstr, dumps, now, valid_ic_rate
 
 
+def _year(text: str) -> int:
+    """A fiscal year from a URL: 1970-2100, else 400 (year 0 or 9999 would break the calendar)."""
+    y = int(text)
+    if not 1970 <= y <= 2100:
+        raise ApiError(400, "year must be between 1970 and 2100")
+    return y
+
+
 class ApiError(Exception):
     def __init__(self, status: int, message: str):
         super().__init__(message)
@@ -102,7 +110,11 @@ class App:
         for m, rx, fn in self.routes:
             match = rx.match(path)
             if match and m == method:
+                if method in ("POST", "PUT") and body is not None and not isinstance(body, dict):
+                    raise ApiError(400, "expected a JSON object")
                 kwargs = {k: urllib.parse.unquote(v) for k, v in match.groupdict().items()}
+                if "year" in kwargs:
+                    kwargs["year"] = _year(kwargs["year"])
                 return fn(query=query, body=body, **kwargs)
         raise ApiError(404, f"no route {method} {path}")
 
@@ -133,7 +145,11 @@ class App:
             if n.adapter in ("evm", "alchemy"):
                 name = f"rpc_url:{n.id}"
                 secrets[name] = {"label": f"{n.name} archive RPC URL (optional)", "source": self.ctx.secrets.source(name)}
-        return {"settings": self.ctx.settings.all(), "secrets": secrets, "secrets_backend": self.ctx.secrets.backend,
+        settings = self.ctx.settings.all()
+        settings["network_overrides"] = {nid: {k: v for k, v in ov.items() if k != "rpc_url"}   # a secret
+                                         for nid, ov in (settings.get("network_overrides") or {}).items()
+                                         if isinstance(ov, dict)}
+        return {"settings": settings, "secrets": secrets, "secrets_backend": self.ctx.secrets.backend,
                 "providers": ["binance", "coingecko", "coinmarketcap"]}
 
     def put_settings(self, body: Any, **_: Any) -> Dict[str, Any]:
@@ -142,6 +158,7 @@ class App:
         s = self.ctx.settings
         affects_yearend = []
         clean: Dict[str, Any] = {}   # every key is checked first: a request with one bad key stores nothing
+        rpc_secrets: Dict[str, str] = {}
         for key, value in body.items():
             if key not in DEFAULTS:
                 raise ApiError(400, f"unknown setting '{key}'")
@@ -196,7 +213,14 @@ class App:
                             raise ApiError(400, f"cannot override '{k}'")
                         if k in ("explorer_api", "rpc_url") and v and not str(v).startswith(("https://", "http://")):
                             raise ApiError(400, f"{nid}.{k} must be a URL")
+                # RPC URLs may carry a key: they go to the secret store, not the settings.
+                value = {nid: {k: v for k, v in ov.items() if k != "rpc_url"} for nid, ov in value.items()}
+                rpc_secrets.update({nid: str(ov.get("rpc_url") or "") for nid, ov in body["network_overrides"].items()
+                                    if isinstance(ov, dict) and "rpc_url" in ov})
+                value = {nid: ov for nid, ov in value.items() if ov}
             clean[key] = value
+        for nid, url in rpc_secrets.items():
+            self.ctx.secrets.set(f"rpc_url:{nid}", url or None)
         for key, value in clean.items():
             if key in YEAREND_SETTINGS and value != s.get(key):
                 affects_yearend.append(key.replace("_", " "))
@@ -293,6 +317,10 @@ class App:
                 raise ApiError(400, f"'{k}' cannot be changed on a built-in network")
             if k in ("explorer_api", "rpc_url") and v and not str(v).startswith(("https://", "http://")):
                 raise ApiError(400, f"{k} must be a URL")
+            if k == "rpc_url":   # may carry a key: secret store, not the settings
+                self.ctx.secrets.set(f"rpc_url:{nid}", str(v or "") or None)
+                ov.pop("rpc_url", None)
+                continue
             if k == "hidden":
                 v = bool(v)
             if k == "provider" and v != net.provider:
@@ -534,11 +562,14 @@ class App:
             if not ids:
                 raise ApiError(400, "no active wallet uses this service")
             body = dict(body, wallet_ids=ids)
+        if kind in ("sync", "assets"):
+            raw = body.get("wallet_ids") or []
+            if not isinstance(raw, list) or not all(isinstance(x, int) or str(x).isdigit() for x in raw):
+                raise ApiError(400, "wallet_ids must be a list of wallet numbers")
+            ids = [int(x) for x in raw]
         if kind == "sync":
-            ids = [int(x) for x in body.get("wallet_ids") or []]
             fn = lambda log: sync.run_sync(ctx, log, ids or None, bool(body.get("full")))  # noqa: E731
         elif kind == "assets":
-            ids = [int(x) for x in body.get("wallet_ids") or []]
             fn = lambda log: sync.load_assets(ctx, log, ids or None)  # noqa: E731
         elif kind == "snapshot":
             fn = lambda log: sync.take_snapshot(ctx, log, source="live")  # noqa: E731
@@ -557,14 +588,14 @@ class App:
         return self.jobs.current.public() if self.jobs.current else None
 
     # --- year-end, reports ---------------------------------------------------------------
-    def year(self, year: str, query: Dict[str, str], **_: Any) -> Dict[str, Any]:
-        return views.year_detail(self.ctx, int(year), query.get("portfolio") or None)
+    def year(self, year: int, query: Dict[str, str], **_: Any) -> Dict[str, Any]:
+        return views.year_detail(self.ctx, year, query.get("portfolio") or None)
 
-    def report_json(self, year: str, query: Dict[str, str], **_: Any) -> Dict[str, Any]:
-        return report.build(self.ctx, int(year), query.get("portfolio") or None)
+    def report_json(self, year: int, query: Dict[str, str], **_: Any) -> Dict[str, Any]:
+        return report.build(self.ctx, year, query.get("portfolio") or None)
 
-    def report_file(self, year: str, name: str, query: Dict[str, str], **_: Any) -> "FileResponse":
-        y, pf = int(year), query.get("portfolio") or None
+    def report_file(self, year: int, name: str, query: Dict[str, str], **_: Any) -> "FileResponse":
+        y, pf = year, query.get("portfolio") or None
         if name == "year_end_balances.csv":
             text = report.balances_csv(self.ctx, y, pf)
         elif name == "rw_crypto.csv":
@@ -576,10 +607,10 @@ class App:
         else:
             raise ApiError(404, "unknown report file")
         ctype = "text/csv" if name.endswith(".csv") else "text/markdown"
-        return FileResponse(text.encode("utf-8"), f"{ctype}; charset=utf-8", f"TY{y}_{name}")
+        return FileResponse(text.encode("utf-8"), f"{ctype}; charset=utf-8", f"TY{y}{report.portfolio_suffix(pf)}_{name}")
 
-    def report_write(self, year: str, query: Dict[str, str], **_: Any) -> Dict[str, Any]:
-        folder = report.write_folder(self.ctx, int(year), query.get("portfolio") or None)
+    def report_write(self, year: int, query: Dict[str, str], **_: Any) -> Dict[str, Any]:
+        folder = report.write_folder(self.ctx, year, query.get("portfolio") or None)
         return {"folder": str(folder)}
 
     def exports_list(self, **_: Any) -> Dict[str, Any]:
@@ -776,10 +807,16 @@ class App:
 
     def test_api(self, service: str, **_: Any) -> Dict[str, Any]:
         from . import apitest
-        return apitest.run(self.ctx, service)
+        result = apitest.run(self.ctx, service)
+        if isinstance(result, dict) and result.get("message"):
+            result["message"] = self.ctx.redact(result["message"])
+        return result
 
     def log(self, **_: Any) -> List[Dict[str, Any]]:
-        return self.ctx.db.query("SELECT * FROM sync_log ORDER BY id DESC LIMIT 200")
+        rows = self.ctx.db.query("SELECT * FROM sync_log ORDER BY id DESC LIMIT 200")
+        for r in rows:   # rows written by older versions may hold a key
+            r["message"] = self.ctx.redact(r["message"])
+        return rows
 
 
 # Settings whose change alters year-end values (they then need a recompute).
@@ -920,11 +957,11 @@ def make_handler(app: App, allowed_hosts: List[str]):
             try:
                 result = app.dispatch(self.command, path, query, body)
             except ApiError as e:
-                self._json(e.status, {"error": str(e)})
+                self._json(e.status, {"error": app.ctx.redact(e)})
                 return
             except Exception as e:
                 app.ctx.log(traceback.format_exc(), "error")
-                self._json(500, {"error": f"internal error: {e}"})
+                self._json(500, {"error": app.ctx.redact(f"internal error: {e}")})
                 return
             if isinstance(result, FileResponse):
                 self._send(200, result.data, result.content_type,

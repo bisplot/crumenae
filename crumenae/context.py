@@ -36,6 +36,10 @@ class Context:
         symbols = load_json("symbols.json")
         self.fiat = set(symbols.get("fiat", []))
         self.symbol_coingecko: Dict[str, str] = symbols.get("coingecko", {})
+        try:
+            self._move_rpc_urls_to_secrets()
+        except Exception as e:   # never block opening the app
+            self.db.set_meta("rpc_to_secrets_error", str(e)[:200])
 
     @property
     def calendar(self) -> FiscalCalendar:
@@ -65,9 +69,90 @@ class Context:
     def yearend_stale(self) -> Optional[str]:
         return self.db.get_meta("yearend_stale") or None
 
+    def _move_rpc_urls_to_secrets(self) -> None:
+        """Once: RPC URLs that older versions stored in the settings or in custom networks (they may
+        carry a key) move to the secret store "rpc_url:<network>"."""
+        if self.db.get_meta("rpc_to_secrets_v1"):
+            return
+        overrides = dict(self.settings.get("network_overrides") or {})
+        changed = False
+        for nid, ov in list(overrides.items()):
+            if isinstance(ov, dict) and "rpc_url" in ov:
+                url = ov.pop("rpc_url")
+                if url and not self.secrets.get(f"rpc_url:{nid}"):
+                    self.secrets.set(f"rpc_url:{nid}", str(url))
+                changed = True
+                if not ov:
+                    overrides.pop(nid)
+        if changed:
+            self.settings.set("network_overrides", overrides)
+        for row in self.db.query("SELECT id, config FROM custom_networks"):
+            cfg = json.loads(row["config"] or "{}")
+            url = cfg.pop("rpc_url", None)
+            if url is None:
+                continue
+            if url and not self.secrets.get(f"rpc_url:{row['id']}"):
+                self.secrets.set(f"rpc_url:{row['id']}", str(url))
+            cfg["rpc_url_set"] = bool(url or self.secrets.get(f"rpc_url:{row['id']}"))
+            self.db.execute("UPDATE custom_networks SET config=? WHERE id=?", (json.dumps(cfg), row["id"]))
+        self.db.set_meta("rpc_to_secrets_v1", "1")
+
     def log(self, message: str, level: str = "info", wallet_id: Optional[int] = None) -> None:
         self.db.execute("INSERT INTO sync_log(ts, wallet_id, level, message) VALUES(?,?,?,?)",
-                        (now(), wallet_id, level, message))
+                        (now(), wallet_id, level, self.redact(message)))
+
+    # --- masking of saved keys in any text that leaves the code (logs, errors, reports) -------
+    _secret_values: Optional[List[str]] = None
+    _secret_version: Any = None
+
+    def _saved_secret_values(self) -> List[str]:
+        """Every saved secret (API keys, provider keys, exchange credentials, RPC URLs), longest
+        first, cached until a secret or the wallet list changes."""
+        from .adapters import ADAPTERS
+        from .providers import all_providers, secret_name
+        from .secrets import KNOWN
+        wallets = self.db.query("SELECT id, network FROM wallets")
+        version = (getattr(self.secrets, "version", 0), tuple((w["id"], w["network"]) for w in wallets))
+        if self._secret_values is not None and version == self._secret_version:
+            return self._secret_values
+        names = set(KNOWN) | {secret_name(p["id"]) for p in all_providers(self.settings)}
+        try:
+            nets = self.networks.all()
+        except Exception:   # noqa: BLE001 - masking must never fail
+            nets = []
+        names |= {f"rpc_url:{n.id}" for n in nets}
+        by_id = {n.id: n for n in nets}
+        for w in wallets:
+            net = by_id.get(w["network"])
+            cls = ADAPTERS.get(net.adapter) if net else None
+            names |= {f"wallet:{w['id']}:{c}" for c in getattr(cls, "credentials", []) or []}
+        values = set()
+        for name in names:
+            try:
+                v = self.secrets.get(name)
+            except Exception:   # noqa: BLE001
+                v = None
+            if v and len(v.strip()) >= 8:
+                values.add(v.strip())
+                if "/" in v:   # an RPC URL: its key is the last path segment
+                    last = v.rstrip("/").rsplit("/", 1)[-1]
+                    if len(last) >= 8:
+                        values.add(last)
+        self._secret_values = sorted(values, key=len, reverse=True)
+        self._secret_version = version
+        return self._secret_values
+
+    def redact(self, text: Any) -> str:
+        """The text with every saved key replaced by ***."""
+        out = "" if text is None else str(text)
+        if not out:
+            return out
+        try:
+            for v in self._saved_secret_values():
+                out = out.replace(v, "***")
+        except Exception:   # noqa: BLE001 - masking must never break logging
+            pass
+        return out
 
     def sync_state(self, wallet_id: int) -> Dict[str, Any]:
         raw = self.db.scalar("SELECT state FROM sync_state WHERE wallet_id=?", (wallet_id,))

@@ -18,6 +18,9 @@ def _wallet_public(ctx, w: Dict[str, Any]) -> Dict[str, Any]:
     from .exports import default_platform
     out = dict(w)
     out["platform_display"] = default_platform(ctx, w)
+    for k in ("last_error", "last_warning"):   # stored before a key was saved, or by an older version
+        if out.get(k):
+            out[k] = ctx.redact(out[k])
     out["bollo_applied"] = bool(w["bollo_applied"])
     out["active"] = bool(w["active"])
     out["lost"] = bool(w["lost"])
@@ -122,7 +125,7 @@ def dashboard(ctx, portfolio: Optional[str] = None) -> Dict[str, Any]:
         if not w["active"]:
             continue
         if w["last_error"]:
-            flags.append({"level": "error", "text": f"{w['label']}: {w['last_error']}"})
+            flags.append({"level": "error", "text": ctx.redact(f"{w['label']}: {w['last_error']}")})
         elif not w["last_sync_at"] and w["network"] != "manual":
             flags.append({"level": "warn", "text": f"{w['label']}: not synced yet"})
         elif w.get("check_status") == "diff":

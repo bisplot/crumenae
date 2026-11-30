@@ -4,6 +4,7 @@ crypto_report_TY<YYYY>/, see docs/REPORT_CONTRACT.md)."""
 from __future__ import annotations
 
 import json
+import re
 from decimal import Decimal
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -150,7 +151,8 @@ def balances_csv(ctx, year: int, portfolio: Optional[str] = None) -> str:
             if not w or r["asset_key"] == "*":
                 continue
             rows.append([year, label, iso_utc(r["cutoff_ts"]), w["label"], w["network"], w["portfolio"],
-                         w["address"], r["symbol"], r["asset_key"], r["amount"], r["price_eur"], r["value_eur"],
+                         w["address"], r["symbol"], r["asset_key"], r["amount"], r["price_eur"],
+                         format(round_eur(D(r["value_eur"])), "f") if r["value_eur"] is not None else None,
                          r["balance_source"], r["price_source"],
                          iso_utc(r["price_ts"]) if r["price_ts"] else "", " | ".join(r["flags"])])
     return _csv(["fiscal_year", "balance", "cutoff_utc", "wallet", "network", "portfolio", "address", "asset",
@@ -228,12 +230,20 @@ def evidence_md(ctx, report: Dict[str, Any]) -> str:
         lines.append(f"- {s['label']} ({s['network']}): last sync {when}" +
                      (f" — last error: {s['last_error']}" if s["last_error"] else ""))
     lines += ["", "Values flagged ⛔ are not reliable and must be checked; 🟡 are estimates to review.", ""]
-    return "\n".join(lines)
+    return ctx.redact("\n".join(lines))
+
+
+def portfolio_suffix(portfolio: Optional[str]) -> str:
+    """"_client-a" for portfolio "Client A" (folder and file names), "" for all portfolios."""
+    if not portfolio:
+        return ""
+    slug = re.sub(r"[^a-z0-9]+", "-", portfolio.lower()).strip("-")[:40]
+    return "_" + (slug or "portfolio")
 
 
 def write_folder(ctx, year: int, portfolio: Optional[str] = None) -> Path:
     report = build(ctx, year, portfolio)
-    folder = ctx.data_dir / "reports" / f"crypto_report_TY{year}"
+    folder = ctx.data_dir / "reports" / f"crypto_report_TY{year}{portfolio_suffix(portfolio)}"
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "year_end_balances.csv").write_text(balances_csv(ctx, year, portfolio), encoding="utf-8")
     (folder / "rw_crypto.csv").write_text(rw_csv(report), encoding="utf-8")
