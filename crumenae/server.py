@@ -102,6 +102,11 @@ class App:
         r("POST", r"/api/reset", self.reset)
         self._reset_phrase: Optional[Tuple[str, float]] = None
         self._reset_lock = threading.Lock()
+        # Handlers that read, change and write back the settings (or custom networks): one at a
+        # time, so two quick edits (two tabs, a script) never lose one another.
+        self._settings_lock = threading.RLock()
+        self._settings_writers = {self.put_settings, self.put_secrets, self.add_network, self.update_network,
+                                  self.delete_network, self.add_provider, self.update_provider, self.delete_provider}
 
     def _route(self, method: str, pattern: str, fn: Callable[..., Any]) -> None:
         self.routes.append((method, re.compile("^" + pattern + "$"), fn))
@@ -115,6 +120,9 @@ class App:
                 kwargs = {k: urllib.parse.unquote(v) for k, v in match.groupdict().items()}
                 if "year" in kwargs:
                     kwargs["year"] = _year(kwargs["year"])
+                if fn in self._settings_writers:
+                    with self._settings_lock:
+                        return fn(query=query, body=body, **kwargs)
                 return fn(query=query, body=body, **kwargs)
         raise ApiError(404, f"no route {method} {path}")
 
@@ -209,10 +217,7 @@ class App:
                     if not isinstance(ov, dict):
                         raise ApiError(400, "each override must be an object")
                     for k, v in ov.items():
-                        if k not in ("explorer_api", "explorer_key", "rpc_url", "chainid_param"):
-                            raise ApiError(400, f"cannot override '{k}'")
-                        if k in ("explorer_api", "rpc_url") and v and not str(v).startswith(("https://", "http://")):
-                            raise ApiError(400, f"{nid}.{k} must be a URL")
+                        self._check_override(nid, k, v)
                 # RPC URLs may carry a key: they go to the secret store, not the settings.
                 value = {nid: {k: v for k, v in ov.items() if k != "rpc_url"} for nid, ov in value.items()}
                 rpc_secrets.update({nid: str(ov.get("rpc_url") or "") for nid, ov in body["network_overrides"].items()
@@ -228,6 +233,27 @@ class App:
         if affects_yearend:
             self.ctx.mark_yearend_stale("settings changed: " + ", ".join(affects_yearend))
         return self.get_settings()
+
+    def _check_override(self, nid: str, k: str, v: Any) -> None:
+        """One key of a built-in network's override: the same rules as Settings → Networks."""
+        if k not in ("explorer_api", "explorer_key", "rpc_url", "chainid_param", "provider", "alchemy_network", "hidden"):
+            raise ApiError(400, f"cannot override '{k}'")
+        if k in ("explorer_api", "rpc_url") and v and not str(v).startswith(("https://", "http://")):
+            raise ApiError(400, f"{nid}.{k} must be a URL")
+        if k == "hidden" and not isinstance(v, bool):
+            raise ApiError(400, f"{nid}.hidden must be true or false")
+        if k == "alchemy_network" and v and not re.match(r"^[a-z0-9-]{3,40}$", str(v)):
+            raise ApiError(400, f"{nid}.alchemy_network: an Alchemy name such as eth-mainnet")
+        if k == "provider" and v:
+            try:
+                net = self.ctx.networks.get(nid)
+            except KeyError:
+                raise ApiError(400, f"unknown network '{nid}'")
+            prov = providers_mod.get(self.ctx.settings, str(v))
+            if not prov:
+                raise ApiError(400, f"{nid}: unknown provider '{v}'")
+            if providers_mod.TYPES[prov["type"]]["family"] != net.family:
+                raise ApiError(400, f"{prov['name']} cannot read {net.name}")
 
     def put_secrets(self, body: Any, **_: Any) -> Dict[str, Any]:
         if not isinstance(body, dict):
@@ -607,7 +633,8 @@ class App:
         else:
             raise ApiError(404, "unknown report file")
         ctype = "text/csv" if name.endswith(".csv") else "text/markdown"
-        return FileResponse(text.encode("utf-8"), f"{ctype}; charset=utf-8", f"TY{y}{report.portfolio_suffix(pf)}_{name}")
+        data = text.encode("utf-8-sig" if name.endswith(".csv") else "utf-8")   # BOM: Excel shows € right
+        return FileResponse(data, f"{ctype}; charset=utf-8", f"TY{y}{report.portfolio_suffix(pf)}_{name}")
 
     def report_write(self, year: int, query: Dict[str, str], **_: Any) -> Dict[str, Any]:
         folder = report.write_folder(self.ctx, year, query.get("portfolio") or None)
@@ -627,7 +654,7 @@ class App:
         text = exports.build_file(self.ctx, name, query.get("portfolio") or None)
         if text is None:
             raise ApiError(404, "unknown export")
-        return FileResponse(text.encode("utf-8"), "text/csv; charset=utf-8", name)
+        return FileResponse(text.encode("utf-8-sig"), "text/csv; charset=utf-8", name)   # BOM: Excel shows € right
 
     # --- transactions, assets, manual entries -----------------------------------------
     def transactions(self, query: Dict[str, str], **_: Any) -> Dict[str, Any]:
@@ -641,6 +668,8 @@ class App:
 
     def update_transaction(self, mid: str, body: Any, **_: Any) -> Dict[str, Any]:
         body = body or {}
+        if not self.ctx.db.scalar("SELECT 1 FROM movements WHERE id=?", (int(mid),)):
+            raise ApiError(404, "transaction not found")
         try:
             classify.set_category(self.ctx, int(mid), body.get("category") or "auto", body.get("note"))
         except ValueError as e:
@@ -941,7 +970,14 @@ def make_handler(app: App, allowed_hosts: List[str]):
                     return
             query = {k: v[-1] for k, v in urllib.parse.parse_qs(parsed.query).items()}
             body: Any = None
-            length = int(self.headers.get("Content-Length") or 0)
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                length = -1
+            if length < 0:   # never wait for a body of unknown size
+                self.close_connection = True
+                self._json(400, {"error": "invalid Content-Length"})
+                return
             if length:
                 if length > 2_000_000:
                     self._json(413, {"error": "body too large"})

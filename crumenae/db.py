@@ -193,8 +193,38 @@ class Database:
         if self.path != ":memory:":
             self.conn.execute("PRAGMA journal_mode=WAL")
         self.conn.execute("PRAGMA foreign_keys=ON")
+        renamed = self._rename_duplicate_wallets()
         self.conn.executescript(SCHEMA)
         self._migrate()
+        if renamed:
+            old = self.get_meta("settings_repaired")
+            note = f"{renamed} duplicate wallet(s) renamed \"… (duplicate N)\": delete the extra one on Wallets"
+            self.set_meta("settings_repaired", f"{old}; {note}" if old else note)
+
+    def _rename_duplicate_wallets(self) -> int:
+        """Databases made before the unique index on wallets(network, address, label) can hold the
+        same wallet twice, and creating the index would then stop the app from starting. The 2nd
+        and later copies get " (duplicate 2)", " (duplicate 3)"… in the label; nothing is deleted."""
+        has_table = self.conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='wallets'").fetchone()
+        has_index = self.conn.execute("SELECT 1 FROM sqlite_master WHERE type='index' AND name='wallets_uniq'").fetchone()
+        if not has_table or has_index:
+            return 0
+        rows = self.conn.execute("SELECT id, network, address, label FROM wallets ORDER BY id").fetchall()
+        taken = {(r["network"], r["address"], r["label"]) for r in rows}
+        seen, renamed = set(), 0
+        for r in rows:
+            key = (r["network"], r["address"], r["label"])
+            if key not in seen:
+                seen.add(key)
+                continue
+            n = 2
+            while (r["network"], r["address"], f"{r['label']} (duplicate {n})") in taken:
+                n += 1
+            label = f"{r['label']} (duplicate {n})"
+            self.conn.execute("UPDATE wallets SET label=? WHERE id=?", (label, r["id"]))
+            taken.add((r["network"], r["address"], label))
+            renamed += 1
+        return renamed
 
     # Columns added after the first release: (table, column, definition).
     ADDED_COLUMNS = (

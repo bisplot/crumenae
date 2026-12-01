@@ -470,12 +470,12 @@
     const yearOpts = [...new Set([...years.years, state.status.last_completed_year, state.status.last_completed_year + 1])].sort().reverse();
     const f = { wallet: params.wallet || '', year: params.year || '', category: params.category || '', q: params.q || '' };
     const anyLost = wallets.some((w) => w.lost);
-    const wSel = el('select', {}, el('option', { value: '', text: anyLost ? 'All wallets except lost' : 'All wallets' }),
+    const wSel = el('select', { 'aria-label': 'Wallet' }, el('option', { value: '', text: anyLost ? 'All wallets except lost' : 'All wallets' }),
       anyLost ? el('option', { value: 'lost', text: 'Lost wallets', selected: f.wallet === 'lost' }) : null,
       wallets.map((w) => el('option', { value: w.id, text: w.lost ? `${w.label} (lost)` : w.label, selected: String(w.id) === f.wallet })));
-    const ySel = el('select', {}, el('option', { value: '', text: 'All years' }), yearOpts.map((y) => el('option', { value: y, text: `TY${y}`, selected: String(y) === f.year })));
-    const cSel = el('select', {}, el('option', { value: '', text: 'All except spam' }), el('option', { value: 'all', text: 'All, spam included', selected: f.category === 'all' }));
-    const qIn = el('input', { type: 'search', placeholder: 'Hash, address, asset, note', value: f.q });
+    const ySel = el('select', { 'aria-label': 'Fiscal year' }, el('option', { value: '', text: 'All years' }), yearOpts.map((y) => el('option', { value: y, text: `TY${y}`, selected: String(y) === f.year })));
+    const cSel = el('select', { 'aria-label': 'Category' }, el('option', { value: '', text: 'All except spam' }), el('option', { value: 'all', text: 'All, spam included', selected: f.category === 'all' }));
+    const qIn = el('input', { type: 'search', 'aria-label': 'Search transactions', placeholder: 'Hash, address, asset, note', value: f.q });
     const body = el('tbody');
     const info = el('span', { class: 'muted small' });
     const more = el('button', { class: 'btn', type: 'button', text: 'Load more' });
@@ -757,8 +757,8 @@
       el('p', { class: 'help', text: 'Each asset needs a price source to be valued in EUR. Known tokens are mapped automatically; for the others enter the CoinGecko id (from the coin page URL) or the Binance ticker. Mark scam airdrops as spam (ignored). Mark real tokens that can no longer be traded (delisted, dead projects) as ghost: they stay in your balances and year-end values (valued at their live price if a market still exists, else €0) but are left off the Dashboard. Assets of wallets you marked lost (Wallets page) are in the Lost tab: off the Dashboard, still in year-end values. "Load all" reads the tokens each wallet holds now, without the transactions (a few API calls per wallet); "Clear all" empties it.' }),
       rows.length ? null : el('div', { class: 'empty' }, el('h2', { text: 'No assets' }), el('p', { text: 'Press "Load all" to read every asset held by or moved through your wallets.' })),
       table(['Asset', 'Network', 'Wallets', '#Held', 'Status', 'CoinGecko id', 'Binance ticker', ''], shown.map((a) => {
-        const cg = el('input', { type: 'text', value: a.coingecko_id || '', placeholder: 'e.g. ethereum', style: 'width:150px' });
-        const bn = el('input', { type: 'text', value: a.binance_symbol || '', placeholder: 'e.g. ETH', style: 'width:90px' });
+        const cg = el('input', { type: 'text', 'aria-label': `CoinGecko id of ${a.symbol || a.key}`, value: a.coingecko_id || '', placeholder: 'e.g. ethereum', style: 'width:150px' });
+        const bn = el('input', { type: 'text', 'aria-label': `Binance symbol of ${a.symbol || a.key}`, value: a.binance_symbol || '', placeholder: 'e.g. ETH', style: 'width:90px' });
         const upd = async (body) => {
           try {
             await api.put(`/api/assets/${encodeURIComponent(a.key)}`, body);
@@ -806,7 +806,7 @@
     const cgPlan = el('select', { 'aria-label': 'CoinGecko plan' }, ['demo', 'pro'].map((p) => el('option', { value: p, text: p === 'demo' ? 'Demo plan (free)' : 'Pro plan (paid)', selected: s.coingecko_plan === p })));
     const keyCell = (name, extra, link) => {
       const info = cfg.secrets[name] || {};
-      secretInputs[name] = el('input', { type: 'password', autocomplete: 'off', placeholder: info.source ? `saved (${info.source}) — type to replace` : 'paste key', style: 'width:100%;min-width:180px' });
+      secretInputs[name] = el('input', { type: 'password', autocomplete: 'off', 'aria-label': info.label || name.replace(/_/g, ' '), placeholder: info.source ? `saved (${info.source}) — type to replace` : 'paste key', style: 'width:100%;min-width:180px' });
       return el('div', { style: 'display:grid;gap:4px' },
         el('div', { class: 'actions' }, info.source ? badge(info.source === 'keychain' ? 'saved · keychain' : `saved · ${info.source}`, 'ok') : badge('not set'),
           (link || keyLinks[name]) ? el('a', { class: 'small', href: link || keyLinks[name], target: '_blank', rel: 'noopener noreferrer', text: 'get one →' }) : null,
@@ -1002,7 +1002,7 @@
       showAlch();
       const visible = el('input', { type: 'checkbox', checked: !n.hidden, disabled: n.wallets > 0, title: n.wallets ? 'Wallets use this network' : 'Show in the Wallets list' });
       const rpcName = `rpc_url:${n.id}`;
-      const rpc = familyOf(n) === 'evm' ? el('input', { type: 'password', autocomplete: 'off', placeholder: cfg.secrets[rpcName] && cfg.secrets[rpcName].source ? 'saved' : (n.rpc_url_default || 'optional'), style: 'width:100%' }) : null;
+      const rpc = familyOf(n) === 'evm' ? el('input', { type: 'password', autocomplete: 'off', 'aria-label': `${n.name} archive node URL`, placeholder: cfg.secrets[rpcName] && cfg.secrets[rpcName].source ? 'saved' : (n.rpc_url_default || 'optional'), style: 'width:100%' }) : null;
       if (rpc) rpc.dataset.secret = rpcName;
       const mark = () => { netEdits[n.id] = { provider: pSel.value, alchemy_network: alch.value.trim(), hidden: !visible.checked }; };
       pSel.addEventListener('change', () => { showAlch(); mark(); });

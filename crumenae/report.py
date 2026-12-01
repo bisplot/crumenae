@@ -245,9 +245,10 @@ def write_folder(ctx, year: int, portfolio: Optional[str] = None) -> Path:
     report = build(ctx, year, portfolio)
     folder = ctx.data_dir / "reports" / f"crypto_report_TY{year}{portfolio_suffix(portfolio)}"
     folder.mkdir(parents=True, exist_ok=True)
-    (folder / "year_end_balances.csv").write_text(balances_csv(ctx, year, portfolio), encoding="utf-8")
-    (folder / "rw_crypto.csv").write_text(rw_csv(report), encoding="utf-8")
-    (folder / "transactions.csv").write_text(transactions_csv(ctx, year, portfolio), encoding="utf-8")
+    # CSV files start with a UTF-8 BOM, so Excel shows € and other symbols right.
+    (folder / "year_end_balances.csv").write_text(balances_csv(ctx, year, portfolio), encoding="utf-8-sig")
+    (folder / "rw_crypto.csv").write_text(rw_csv(report), encoding="utf-8-sig")
+    (folder / "transactions.csv").write_text(transactions_csv(ctx, year, portfolio), encoding="utf-8-sig")
     (folder / "evidence.md").write_text(evidence_md(ctx, report), encoding="utf-8")
     (folder / "report.json").write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
     return folder
