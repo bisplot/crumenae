@@ -63,10 +63,23 @@ def cmd_snapshot(args) -> None:
 
 
 def cmd_report(args) -> None:
-    from .report import write_folder
+    import json
+    from .report import UnknownPortfolio, write_folder
     ctx = _ctx(args)
-    folder = write_folder(ctx, args.year, args.portfolio)
+    try:
+        folder = write_folder(ctx, args.year, args.portfolio)
+    except UnknownPortfolio as e:
+        sys.exit(f"Report not written: {e}")
     _print(f"Report written to {folder}")
+    for flag in json.loads((folder / "report.json").read_text(encoding="utf-8")).get("flags") or []:
+        _print(flag)
+
+
+def _year_arg(text: str) -> int:
+    """A fiscal year for the command line: 1970-2100, as in the app (year 99999 breaks the calendar)."""
+    if not text.isascii() or not text.isdigit() or not 1970 <= int(text) <= 2100:
+        raise argparse.ArgumentTypeError(f"'{text}' is not a year between 1970 and 2100")
+    return int(text)
 
 
 def cmd_export(args) -> None:
@@ -102,7 +115,7 @@ def main(argv=None) -> None:
     p.add_argument("--full", action="store_true", help="re-read the whole history")
     sub.add_parser("snapshot", help="store live balances now")
     p = sub.add_parser("report", help="write the year-end report folder")
-    p.add_argument("year", type=int)
+    p.add_argument("year", type=_year_arg)
     p.add_argument("--portfolio")
     sub.add_parser("export", help="rewrite the CSV exports in data/exports/")
     add_server_opts(sub.add_parser("demo", help="explore with fictional data, offline"))

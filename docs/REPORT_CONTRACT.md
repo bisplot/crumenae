@@ -73,6 +73,8 @@ asset_in, qty_in, asset_out, qty_out, fee_asset, fee_qty, value_eur, from_addres
 
 For one portfolio the folder is `crypto_report_TY<YYYY>_<portfolio>/`, the portfolio name in
 lower case with other characters turned into `-` (e.g. `crypto_report_TY2025_client-a/`).
+The portfolio is matched ignoring case and surrounding spaces ("client a" is "Client A"); a name
+no wallet belongs to is an error (exit code 1, HTTP 400), never an empty report.
 EUR values in `year_end_balances.csv` have 2 decimals, as in the exports.
 
 ### `rw_crypto.csv`
@@ -105,7 +107,11 @@ amount, kind, category, counterparty, price_eur, value_eur, price_source, status
 ### `evidence.md` and `report.json`
 
 Human-readable sources, prices, data pulls and open flags; `report.json` is the same data as
-the Year-end page.
+the Year-end page. Its `portfolio` is the stored name (null for all portfolios) and `flags`
+lists ⛔ conditions on the whole report, also printed at the top of `evidence.md` and by the
+`report` command: a fiscal year that is not over, a year with no year-end values (before the
+first fiscal year, or "Recompute year-end" not run) and a report without wallets. An empty
+`flags` list means none of these.
 
 ### Planned (tax module)
 

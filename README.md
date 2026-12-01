@@ -493,7 +493,9 @@ value at the moment of the transaction. Details: [docs/REPORT_CONTRACT.md](docs/
 
 Year-end → **Write report folder** (or `python3 -m crumenae report 2025`) creates
 `data/reports/crypto_report_TY2025/` (for one portfolio, e.g. "Client A":
-`crypto_report_TY2025_client-a/`, so the full report is never overwritten):
+`crypto_report_TY2025_client-a/`, so the full report is never overwritten; `--portfolio "client a"`
+finds "Client A", an unknown name is refused). A year with no year-end values is written with a
+⛔ flag at the top of `evidence.md`, never as an empty "nothing held" report:
 
 | File | Content |
 |---|---|

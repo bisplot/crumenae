@@ -97,7 +97,11 @@ class HttpClient:
             url = url + sep + urllib.parse.urlencode({k: v for k, v in params.items() if v is not None})
         hdrs = {"User-Agent": USER_AGENT, "Accept": "application/json"}
         hdrs.update(headers or {})
-        host = urllib.parse.urlsplit(url).hostname or ""
+        parts = urllib.parse.urlsplit(url)
+        if parts.scheme.lower() not in ("http", "https"):
+            # urllib also opens file:// and ftp://: a URL typed in Settings must never read local files.
+            raise HttpError(0, f"unsupported URL scheme '{parts.scheme}': use https://", url)
+        host = parts.hostname or ""
         last_error: Optional[Exception] = None
         for attempt in range(self.retries + 1):
             if self.limiter is not None:

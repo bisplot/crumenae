@@ -1204,7 +1204,12 @@
   };
   function fillPortfolios(list) {
     const sel = $('#portfolio');
-    const current = state.portfolio;
+    let current = state.portfolio;
+    if (current && !(list || []).includes(current)) {
+      // A saved portfolio that no longer exists: back to All, so no page asks for it (reports refuse it).
+      current = state.portfolio = '';
+      try { localStorage.removeItem('cl.portfolio'); } catch (_) { /* private mode */ }
+    }
     fill(sel, el('option', { value: '', text: 'All' }), (list || []).map((p) => el('option', { value: p, text: p, selected: p === current })));
   }
   $('#portfolio').addEventListener('change', (e) => {

@@ -19,7 +19,6 @@ import threading
 import sys
 import traceback
 import urllib.parse
-from decimal import InvalidOperation
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -34,15 +33,61 @@ from .prices import PriceService
 from .secrets import KNOWN as KNOWN_SECRETS
 from .settings import DEFAULTS
 from .timeutil import FiscalCalendar
-from .util import D, dstr, dumps, now, valid_ic_rate
+from .util import dstr, dumps, now, valid_amount, valid_ic_rate
 
 
-def _year(text: str) -> int:
-    """A fiscal year from a URL: 1970-2100, else 400 (year 0 or 9999 would break the calendar)."""
-    y = int(text)
+def _year(text: Any) -> int:
+    """A fiscal year from a URL or a body: 1970-2100, else 400 (year 0 or 9999 would break the calendar)."""
+    y = _int(text, "year")
     if not 1970 <= y <= 2100:
         raise ApiError(400, "year must be between 1970 and 2100")
     return y
+
+
+INT64_MAX = 2 ** 63 - 1   # SQLite INTEGER
+
+
+def _int(value: Any, what: str, lo: int = 0, hi: int = INT64_MAX) -> int:
+    """A whole number from JSON or a query string, else 400. Only ASCII digits: str.isdigit()
+    accepts "²", which int() refuses, and a value beyond SQLite's 64 bits fails in the database."""
+    if isinstance(value, int) and not isinstance(value, bool):
+        n = value
+    elif isinstance(value, str) and re.fullmatch(r"[0-9]{1,19}", value.strip()):
+        n = int(value.strip())
+    else:
+        raise ApiError(400, f"{what} must be a whole number")
+    if not lo <= n <= hi:
+        raise ApiError(400, f"{what} must be between {lo} and {hi}")
+    return n
+
+
+def _row_id(text: Any) -> Optional[int]:
+    """A wallet / transaction id from the URL, or None when no row can have it (too large)."""
+    s = str(text)
+    return int(s) if re.fullmatch(r"[0-9]{1,19}", s) and int(s) <= INT64_MAX else None
+
+
+TRUE_WORDS, FALSE_WORDS = ("1", "true", "yes", "on"), ("0", "false", "no", "off", "")
+
+
+def _flag(value: Any, what: str) -> bool:
+    """A yes/no field: JSON true/false, 1/0 or the words "true"/"false" (so "false" is never true)."""
+    if value is None or isinstance(value, bool):
+        return bool(value)
+    if isinstance(value, int) and value in (0, 1):
+        return bool(value)
+    if isinstance(value, str) and value.strip().lower() in TRUE_WORDS + FALSE_WORDS:
+        return value.strip().lower() in TRUE_WORDS
+    raise ApiError(400, f"{what} must be true or false")
+
+
+def _text(value: Any, what: str) -> str:
+    """A text field: a string or nothing (null), else 400 (a number or object is a client mistake)."""
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise ApiError(400, f"{what} must be text")
+    return value
 
 
 class ApiError(Exception):
@@ -105,6 +150,9 @@ class App:
         # Handlers that read, change and write back the settings (or custom networks): one at a
         # time, so two quick edits (two tabs, a script) never lose one another.
         self._settings_lock = threading.RLock()
+        # Adding wallets checks "already tracked?" then inserts: one request at a time, or two quick
+        # clicks add the same address twice (its balances then count twice at year-end).
+        self._wallets_lock = threading.Lock()
         self._settings_writers = {self.put_settings, self.put_secrets, self.add_network, self.update_network,
                                   self.delete_network, self.add_provider, self.update_provider, self.delete_provider}
 
@@ -112,18 +160,28 @@ class App:
         self.routes.append((method, re.compile("^" + pattern + "$"), fn))
 
     def dispatch(self, method: str, path: str, query: Dict[str, str], body: Any) -> Any:
+        if method == "HEAD":   # a GET without the body (the HTTP handler drops it)
+            method = "GET"
+        allowed = []
         for m, rx, fn in self.routes:
             match = rx.match(path)
+            if match and m != method:
+                allowed.append(m)
             if match and m == method:
                 if method in ("POST", "PUT") and body is not None and not isinstance(body, dict):
                     raise ApiError(400, "expected a JSON object")
                 kwargs = {k: urllib.parse.unquote(v) for k, v in match.groupdict().items()}
                 if "year" in kwargs:
                     kwargs["year"] = _year(kwargs["year"])
-                if fn in self._settings_writers:
-                    with self._settings_lock:
-                        return fn(query=query, body=body, **kwargs)
-                return fn(query=query, body=body, **kwargs)
+                try:
+                    if fn in self._settings_writers:
+                        with self._settings_lock:
+                            return fn(query=query, body=body, **kwargs)
+                    return fn(query=query, body=body, **kwargs)
+                except report.UnknownPortfolio as e:
+                    raise ApiError(400, str(e))
+        if allowed:
+            raise ApiError(405, f"{method} is not allowed here (use {', '.join(sorted(set(allowed)))})")
         raise ApiError(404, f"no route {method} {path}")
 
     # --- status / settings ---------------------------------------------------------
@@ -189,21 +247,23 @@ class App:
             elif key == "first_fiscal_year":
                 if value in ("", None):
                     value = None
-                elif not str(value).isdigit() or not 2009 <= int(value) <= 2100:
-                    raise ApiError(400, "first_fiscal_year must be a year")
                 else:
-                    value = int(value)
+                    try:
+                        value = _int(value, "first_fiscal_year", 2009, 2100)
+                    except ApiError:
+                        raise ApiError(400, "first_fiscal_year must be a year")
             elif key == "ic_rate":
                 rate = valid_ic_rate(value)
                 if rate is None:
                     raise ApiError(400, "IC rate must be a number between 0 and 0.1 (0.002 = 0.2%)")
                 value = str(rate)
             elif key == "snapshot_tolerance_seconds":
-                if not str(value).isdigit() or int(value) > 86400:
+                try:
+                    value = _int(value, "tolerance", 0, 86400)
+                except ApiError:
                     raise ApiError(400, "tolerance must be seconds (at most 86400, a day)")
-                value = int(value)
             elif key in ("value_transactions", "auto_snapshot"):
-                value = bool(value)
+                value = _flag(value, key)
             elif key == "rate_limits":
                 value = _clean_rate_limits(value, set(self.ctx.limiter.services()))
             elif key == "platforms":
@@ -242,6 +302,11 @@ class App:
             raise ApiError(400, f"{nid}.{k} must be a URL")
         if k == "hidden" and not isinstance(v, bool):
             raise ApiError(400, f"{nid}.hidden must be true or false")
+        if k == "chainid_param" and v is not None and not isinstance(v, bool):
+            raise ApiError(400, f"{nid}.chainid_param must be true or false")
+        if k in ("explorer_api", "explorer_key", "rpc_url", "provider", "alchemy_network") \
+                and v is not None and not isinstance(v, str):
+            raise ApiError(400, f"{nid}.{k} must be text")
         if k == "alchemy_network" and v and not re.match(r"^[a-z0-9-]{3,40}$", str(v)):
             raise ApiError(400, f"{nid}.alchemy_network: an Alchemy name such as eth-mainnet")
         if k == "provider" and v:
@@ -265,8 +330,10 @@ class App:
                 (name.startswith("rpc_url:") and name.split(":", 1)[1] in network_ids)
             if not ok:
                 raise ApiError(400, f"unknown secret '{name}'")
-            value = (value or "").strip()
-            if value and name.endswith("url") and not value.startswith(("https://", "http://")):
+            value = _text(value, name).strip()
+            # "rpc_url:<network>" ends with the network id, not "url": both forms are URLs.
+            is_url = name.endswith("url") or name.startswith("rpc_url:")
+            if value and is_url and not value.lower().startswith(("https://", "http://")):
                 raise ApiError(400, f"{name} must be a URL")
             self.ctx.secrets.set(name, value or None)
         return self.get_settings()
@@ -325,7 +392,7 @@ class App:
             flat.update({k: v for k, v in body.items() if k != "id"})
             if not flat.get("provider"):
                 raise ApiError(400, "choose a provider")
-            hidden = bool(flat.pop("hidden", data.get("hidden")))
+            hidden = _flag(flat.pop("hidden", data.get("hidden")), "hidden")
             try:
                 self.ctx.networks.add_custom(flat, update=True)
             except ValueError as e:
@@ -338,17 +405,21 @@ class App:
         from .networks import EDITABLE
         overrides = dict(self.ctx.settings.get("network_overrides") or {})
         ov = dict(overrides.get(nid) or {})
+        # Every key is checked first, with the same rules as Settings → network_overrides:
+        # a request with one bad value stores nothing.
+        clean: Dict[str, Any] = {}
         for k, v in body.items():
             if k not in EDITABLE:
                 raise ApiError(400, f"'{k}' cannot be changed on a built-in network")
-            if k in ("explorer_api", "rpc_url") and v and not str(v).startswith(("https://", "http://")):
-                raise ApiError(400, f"{k} must be a URL")
+            if k == "hidden":
+                v = _flag(v, "hidden")
+            self._check_override(nid, k, v)
+            clean[k] = v
+        for k, v in clean.items():
             if k == "rpc_url":   # may carry a key: secret store, not the settings
                 self.ctx.secrets.set(f"rpc_url:{nid}", str(v or "") or None)
                 ov.pop("rpc_url", None)
                 continue
-            if k == "hidden":
-                v = bool(v)
             if k == "provider" and v != net.provider:
                 ov.pop("explorer_api", None)   # an explorer URL set for the old provider no longer applies
             if v in (None, "") or (k == "hidden" and not v):
@@ -456,20 +527,26 @@ class App:
         slot = body.get("rw_slot", (existing or {}).get("rw_slot"))
         if slot in ("", None):
             slot = None
-        elif not str(slot).isdigit():
-            raise ApiError(400, "RW slot must be a number")
         else:
-            slot = int(slot)
+            try:
+                slot = _int(slot, "RW slot", 0, 9999)
+            except ApiError:
+                raise ApiError(400, "RW slot must be a number (0 to 9999)")
+        old = existing or {}
+        for k in ("label", "portfolio", "platform", "notes"):
+            if k in body:
+                _text(body[k], k)
         return {
             "label": label[:80], "network": network.id, "address": address,
-            "portfolio": (str(body.get("portfolio") or (existing or {}).get("portfolio") or "Personal").strip()[:60]
+            "portfolio": (str(body.get("portfolio") or old.get("portfolio") or "Personal").strip()[:60]
                           or "Personal"),
-            "platform": str(body.get("platform", (existing or {}).get("platform") or "") or "").strip()[:60],
+            "platform": str(body.get("platform", old.get("platform") or "") or "").strip()[:60],
             "rw_slot": slot,
-            "bollo_applied": 1 if body.get("bollo_applied", (existing or {}).get("bollo_applied")) else 0,
-            "active": 0 if body.get("active", (existing or {}).get("active", 1)) in (False, 0, "0") else 1,
-            "notes": str(body.get("notes", (existing or {}).get("notes") or ""))[:500],
-            "lost": 1 if body.get("lost", (existing or {}).get("lost")) not in (None, False, 0, "0", "") else 0,
+            # One rule for every yes/no field: true/false, 1/0 or the words ("false" is never true).
+            "bollo_applied": int(_flag(body.get("bollo_applied", old.get("bollo_applied")), "bollo_applied")),
+            "active": int(_flag(body.get("active", old.get("active", 1)), "active")),
+            "notes": str(body.get("notes", old.get("notes") or "") or "")[:500],
+            "lost": int(_flag(body.get("lost", old.get("lost")), "lost")),
         }
 
     def _save_credentials(self, wallet_id: int, network_id: str, body: Dict[str, Any]) -> None:
@@ -482,35 +559,37 @@ class App:
         if not isinstance(body, dict):
             raise ApiError(400, "expected an object")
         nets = body.get("networks") or [body.get("network")]
-        if not nets or not all(nets):
+        if not isinstance(nets, list) or not nets or not all(isinstance(n, str) and n for n in nets):
             raise ApiError(400, "choose a network")
+        nets = list(dict.fromkeys(nets))   # the same chain twice is one wallet, not a database error
         cleaned = [self._clean_wallet(body, n) for n in nets]
         if len(cleaned) > 1:  # same label on several chains: suffix the chain
             for c in cleaned:
                 c["label"] = f"{c['label']} · {self.ctx.networks.get(c['network']).name}" if not body.get("label") \
                     else f"{c['label']} ({self.ctx.networks.get(c['network']).name})"
-        # Every check first, then all the wallets or none (adding on several chains never stops halfway).
-        for c in cleaned:
-            name = self.ctx.networks.get(c["network"]).name
-            if c["address"] and self.ctx.db.scalar("SELECT id FROM wallets WHERE network=? AND address=?",
-                                                   (c["network"], c["address"])):
-                raise ApiError(409, f"{c['address']} is already tracked on {name}")
-            if self.ctx.db.scalar("SELECT id FROM wallets WHERE network=? AND address=? AND label=?",
-                                  (c["network"], c["address"], c["label"])):
-                raise ApiError(409, f"a {name} account named “{c['label']}” already exists: choose another label")
-            cls = ADAPTERS.get(self.ctx.networks.get(c["network"]).adapter)
-            missing = [k for k in (cls.credentials if cls else []) if not str(body.get(k) or "").strip()]
-            if missing:
-                raise ApiError(400, f"{name}: {' and '.join(m.replace('_', ' ') for m in missing)} required")
         created = []
-        with self.ctx.db.tx():
+        with self._wallets_lock:
+            # Every check first, then all the wallets or none (adding on several chains never stops halfway).
             for c in cleaned:
-                cur = self.ctx.db.execute(
-                    "INSERT INTO wallets(label, network, address, portfolio, platform, rw_slot, bollo_applied, active,"
-                    " notes, lost, created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-                    (c["label"], c["network"], c["address"], c["portfolio"], c["platform"], c["rw_slot"],
-                     c["bollo_applied"], c["active"], c["notes"], c["lost"], now()))
-                created.append((cur.lastrowid, c["network"]))
+                name = self.ctx.networks.get(c["network"]).name
+                if c["address"] and self.ctx.db.scalar("SELECT id FROM wallets WHERE network=? AND address=?",
+                                                       (c["network"], c["address"])):
+                    raise ApiError(409, f"{c['address']} is already tracked on {name}")
+                if self.ctx.db.scalar("SELECT id FROM wallets WHERE network=? AND address=? AND label=?",
+                                      (c["network"], c["address"], c["label"])):
+                    raise ApiError(409, f"a {name} account named “{c['label']}” already exists: choose another label")
+                cls = ADAPTERS.get(self.ctx.networks.get(c["network"]).adapter)
+                missing = [k for k in (cls.credentials if cls else []) if not str(body.get(k) or "").strip()]
+                if missing:
+                    raise ApiError(400, f"{name}: {' and '.join(m.replace('_', ' ') for m in missing)} required")
+            with self.ctx.db.tx():
+                for c in cleaned:
+                    cur = self.ctx.db.execute(
+                        "INSERT INTO wallets(label, network, address, portfolio, platform, rw_slot, bollo_applied, active,"
+                        " notes, lost, created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                        (c["label"], c["network"], c["address"], c["portfolio"], c["platform"], c["rw_slot"],
+                         c["bollo_applied"], c["active"], c["notes"], c["lost"], now()))
+                    created.append((cur.lastrowid, c["network"]))
         for wid, network in created:
             self._save_credentials(wid, network, body)
         created_ids = [wid for wid, _ in created]
@@ -573,9 +652,12 @@ class App:
                 self.ctx.log(f"exports not written: {e}", "error")
 
     def _wallet(self, wid: Any) -> Dict[str, Any]:
+        n = _row_id(wid)
         try:
-            return self.ctx.wallet(int(wid))
-        except (KeyError, ValueError):
+            if n is None:
+                raise KeyError(wid)
+            return self.ctx.wallet(n)
+        except KeyError:
             raise ApiError(404, "wallet not found")
 
     # --- jobs ----------------------------------------------------------------------
@@ -590,9 +672,12 @@ class App:
             body = dict(body, wallet_ids=ids)
         if kind in ("sync", "assets"):
             raw = body.get("wallet_ids") or []
-            if not isinstance(raw, list) or not all(isinstance(x, int) or str(x).isdigit() for x in raw):
+            if not isinstance(raw, list):
                 raise ApiError(400, "wallet_ids must be a list of wallet numbers")
-            ids = [int(x) for x in raw]
+            try:
+                ids = [_int(x, "wallet id") for x in raw]
+            except ApiError:
+                raise ApiError(400, "wallet_ids must be a list of wallet numbers")
         if kind == "sync":
             fn = lambda log: sync.run_sync(ctx, log, ids or None, bool(body.get("full")))  # noqa: E731
         elif kind == "assets":
@@ -660,7 +745,7 @@ class App:
     def transactions(self, query: Dict[str, str], **_: Any) -> Dict[str, Any]:
         def num(k: str) -> Optional[int]:
             v = query.get(k)
-            return int(v) if v and v.isdigit() else None
+            return _int(v, k) if v else None   # "" = no filter; anything else must be a number
         return views.transactions(self.ctx, wallet_id=num("wallet"), year=num("year"),
                                   category=query.get("category") or None, q=query.get("q") or None,
                                   portfolio=query.get("portfolio") or None, limit=num("limit") or 200,
@@ -668,13 +753,16 @@ class App:
 
     def update_transaction(self, mid: str, body: Any, **_: Any) -> Dict[str, Any]:
         body = body or {}
-        if not self.ctx.db.scalar("SELECT 1 FROM movements WHERE id=?", (int(mid),)):
+        n = _row_id(mid)
+        if n is None or not self.ctx.db.scalar("SELECT 1 FROM movements WHERE id=?", (n,)):
             raise ApiError(404, "transaction not found")
+        category = _text(body.get("category"), "category") or "auto"
+        note = _text(body.get("note"), "note") if body.get("note") is not None else None
         try:
-            classify.set_category(self.ctx, int(mid), body.get("category") or "auto", body.get("note"))
+            classify.set_category(self.ctx, n, category, note)
         except ValueError as e:
             raise ApiError(400, str(e))
-        row = self.ctx.db.query_one("SELECT * FROM movements WHERE id=?", (int(mid),)) or {}
+        row = self.ctx.db.query_one("SELECT * FROM movements WHERE id=?", (n,)) or {}
         if row:
             self._year_changed(self.ctx.calendar.year_of(row["ts"]))
         return row
@@ -705,9 +793,10 @@ class App:
     def _manual_ts(self, which: str) -> int:
         if which == "now":
             return now()
-        if not which.isdigit():
-            raise ApiError(400, "year must be a number or 'now'")
-        return self.ctx.calendar.cutoff(int(which))
+        try:
+            return self.ctx.calendar.cutoff(_year(which))
+        except ApiError as e:
+            raise ApiError(400, f"year must be 'now' or a year between 1970 and 2100 ({e})")
 
     def get_manual(self, wid: str, query: Dict[str, str], **_: Any) -> Dict[str, Any]:
         w = self._wallet(wid)
@@ -721,9 +810,14 @@ class App:
         w = self._wallet(wid)
         body = body or {}
         ts = self._manual_ts(str(body.get("year", "")))
-        infos, rows = [], []
-        for e in body.get("entries") or []:
+        entries = body.get("entries") or []
+        if not isinstance(entries, list) or not all(isinstance(e, dict) for e in entries):
+            raise ApiError(400, "entries must be a list of {symbol, amount}")
+        infos, rows, seen = [], [], set()
+        for e in entries:
             key = e.get("asset_key")
+            if key is not None and not isinstance(key, str):
+                raise ApiError(400, "asset_key must be text")
             if not key:
                 ticker = str(e.get("symbol", "")).strip().upper()
                 if not re.match(r"^[A-Z0-9.\-]{1,15}$", ticker):
@@ -731,13 +825,14 @@ class App:
                 info = assets_mod.ticker_asset(self.ctx, w["network"], ticker)
                 infos.append(info)
                 key = info.key
-            try:
-                amount = D(str(e.get("amount", "")).strip().replace(",", "."))
-            except InvalidOperation:
-                amount = None
-            if amount is None or not amount.is_finite() or amount < 0:
-                raise ApiError(400, f"amount of {e.get('symbol') or key} must be a number ≥ 0")
-            rows.append((w["id"], ts, key, dstr(amount), "manual", str(e.get("note", ""))[:200]))
+            name = e.get("symbol") or key
+            if key in seen:   # one balance per asset and date: two would be a guess at which is right
+                raise ApiError(400, f"{name} is listed twice: enter one balance per asset")
+            seen.add(key)
+            amount = valid_amount(e.get("amount", ""))
+            if amount is None:
+                raise ApiError(400, f"amount of {name} must be a number ≥ 0 (at most 10^30)")
+            rows.append((w["id"], ts, key, dstr(amount), "manual", _text(e.get("note"), "note")[:200]))
         assets_mod.upsert(self.ctx, infos)
         with self.ctx.db.tx():
             self.ctx.db.execute("DELETE FROM snapshots WHERE wallet_id=? AND taken_at=? AND source='manual'",
@@ -949,6 +1044,9 @@ def make_handler(app: App, allowed_hosts: List[str]):
         def _json(self, status: int, obj: Any) -> None:
             self._send(status, dumps(obj).encode("utf-8"), "application/json; charset=utf-8")
 
+        def version_string(self) -> str:
+            return self.server_version   # no "Python/3.x.y": nothing a caller needs
+
         def _host_ok(self) -> bool:
             return (self.headers.get("Host") or "").lower() in allowed_hosts
 
@@ -958,13 +1056,18 @@ def make_handler(app: App, allowed_hosts: List[str]):
                 return
             parsed = urllib.parse.urlsplit(self.path)
             path = parsed.path
+            if self.command not in ("GET", "HEAD", "POST", "PUT", "DELETE"):
+                # OPTIONS included: a CORS preflight is never approved.
+                self._send(405, b'{"error": "method not allowed"}', "application/json; charset=utf-8",
+                           {"Allow": "GET, HEAD, POST, PUT, DELETE"})
+                return
             if not path.startswith("/api/"):
                 if self.command not in ("GET", "HEAD"):
                     self._json(405, {"error": "method not allowed"})
                     return
                 self._static(path)
                 return
-            if self.command != "GET":
+            if self.command not in ("GET", "HEAD"):
                 if self.headers.get("X-Crumenae") != "1":
                     self._json(403, {"error": "missing X-Crumenae header"})
                     return
@@ -987,7 +1090,7 @@ def make_handler(app: App, allowed_hosts: List[str]):
                     return
                 try:
                     body = json.loads(self.rfile.read(length).decode("utf-8"))
-                except ValueError:
+                except (ValueError, RecursionError):   # RecursionError: nesting deeper than Python's stack
                     self._json(400, {"error": "invalid JSON"})
                     return
             try:
@@ -1009,6 +1112,10 @@ def make_handler(app: App, allowed_hosts: List[str]):
             rel = "index.html" if path in ("/", "") else path.lstrip("/")
             target = (WEB_DIR / rel).resolve()
             if WEB_DIR.resolve() not in target.parents or not target.is_file():
+                if "." in rel.rsplit("/", 1)[-1]:
+                    # A missing file (app.js, icons/x.png): 404, not the page served as a script or image.
+                    self._send(404, b"not found", "text/plain; charset=utf-8")
+                    return
                 target = WEB_DIR / "index.html"  # single-page app
             # Explicit types: some Windows registries map .js to text/plain, which nosniff would block.
             ctype = STATIC_TYPES.get(target.suffix.lower()) or mimetypes.guess_type(str(target))[0] \
@@ -1016,6 +1123,13 @@ def make_handler(app: App, allowed_hosts: List[str]):
             self._send(200, target.read_bytes(), ctype)
 
         do_GET = do_POST = do_PUT = do_DELETE = do_HEAD = _handle  # type: ignore
+
+        def __getattr__(self, name: str) -> Any:
+            # Any other method (PATCH, OPTIONS, TRACE…): _handle answers a JSON 405, not the
+            # stdlib's HTML 501 page.
+            if name.startswith("do_"):
+                return self._handle
+            raise AttributeError(name)
 
     return Handler
 
