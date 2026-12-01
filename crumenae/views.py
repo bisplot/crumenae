@@ -216,8 +216,11 @@ def transactions(ctx, wallet_id: Optional[int] = None, year: Optional[int] = Non
     else:
         sql += " AND COALESCE(m.category,'') <> 'spam'"   # spam hidden by default
     if q:
-        sql += " AND (m.tx_hash LIKE ? OR m.counterparty LIKE ? OR a.symbol LIKE ? OR m.note LIKE ?)"
-        params += [f"%{q}%"] * 4
+        # % and _ typed in the search are literal characters, not wildcards
+        like = "%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+        sql += (" AND (m.tx_hash LIKE ? ESCAPE '\\' OR m.counterparty LIKE ? ESCAPE '\\'"
+                " OR a.symbol LIKE ? ESCAPE '\\' OR m.note LIKE ? ESCAPE '\\')")
+        params += [like] * 4
     total = ctx.db.scalar("SELECT COUNT(*)" + sql, params)
     rows = ctx.db.query(
         "SELECT m.*, w.label AS wallet_label, w.network, a.symbol, a.status AS asset_status,"

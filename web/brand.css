@@ -54,9 +54,9 @@
 :root[data-theme="light"] {
   --bg: #F7F5FF; --surface: #FFFFFF; --surface-2: #F1EDFF; --border: #E4DEF7;
   --text: #0B0B12; --muted: #6B6785; --accent: #5B00FF; --accent-strong: #5B00FF;
-  --accent-soft: rgba(91, 0, 255, .09); --highlight: #A8841C;
+  --accent-soft: rgba(91, 0, 255, .09); --highlight: #7F610E;   /* gold text: ≥ 4.5:1 on its soft background */
   --highlight-soft: rgba(212, 175, 55, .16);
-  --pos: #0E8A55; --neg: #D1435B; --warn: #9A7714; --warn-soft: rgba(212, 175, 55, .18);
+  --pos: #0E8A55; --neg: #D1435B; --warn: #7F610E; --warn-soft: rgba(212, 175, 55, .18);
   --err: #C62828; --err-soft: #FDECEC;
   --shadow: 0 1px 2px rgba(11, 11, 18, .06); --glow: 0 4px 14px rgba(91, 0, 255, .25);
   --c1: #5B00FF; --c2: #D4AF37; --c3: #8A3FFC; --c4: #0E8A55;

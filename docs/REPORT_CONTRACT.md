@@ -17,7 +17,8 @@ runs. All files are also rewritten by `python3 -m crumenae export`. A file whose
 Files exist for every completed fiscal year; the current year's transactions can be downloaded
 from the Transactions page (year-to-date).
 
-Common rules: UTF-8, comma-separated, header row, dot as decimal separator, quantities at full
+Common rules: UTF-8 with a byte order mark (so Excel shows € and other symbols right; read with
+`utf-8-sig` in Python), comma-separated, header row, dot as decimal separator, quantities at full
 precision, EUR values with exactly 2 decimals, `network` is the network id (`ethereum`, `bsc`,
 `solana`, `tron`, `bitcoin`, `binance`, `manual`, or a custom id). An empty cell means unknown.
 

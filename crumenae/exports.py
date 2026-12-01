@@ -5,7 +5,7 @@
     transactions_YYYY.csv      one row per transaction in the fiscal year
 
 Columns are fixed (see docs/REPORT_CONTRACT.md). Numbers use a dot as decimal separator,
-EUR values have 2 decimals, dates are ISO 8601 in the fiscal time zone.
+EUR values have 2 decimals, dates are ISO 8601 in the fiscal time zone. Files are UTF-8 with a BOM.
 """
 from __future__ import annotations
 
@@ -229,14 +229,16 @@ def exports_dir(ctx) -> Path:
 
 
 def _write_if_changed(path: Path, text: str) -> bool:
+    # CSV files start with a UTF-8 BOM, so Excel shows € and other symbols right.
+    data = text.encode("utf-8-sig" if path.suffix == ".csv" else "utf-8")
     try:
-        if path.read_text(encoding="utf-8") == text:
+        if path.read_bytes() == data:
             return False
     except FileNotFoundError:
         pass
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(text, encoding="utf-8")
+    tmp.write_bytes(data)
     tmp.replace(path)
     return True
 
