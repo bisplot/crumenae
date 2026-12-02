@@ -12,8 +12,27 @@ from typing import Any, Dict, List, Optional
 
 from . import providers as providers_mod
 from .paths import CONFIG_DIR
+from .util import as_flag, as_whole
 
 _ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{1,31}$")
+MAX_DECIMALS = 36             # 18 for EVM coins; nothing real uses more than 24
+MAX_CHAIN_ID = 2 ** 53 - 1    # the UI is JavaScript: a larger id would lose digits there
+
+
+def _native_decimals(value: Any, default: int) -> int:
+    """Decimals of a network's coin, 0-36. Amounts are raw units / 10^decimals, so -5 would turn
+    1.5 ETH into 1.5e23 and 1,000,000 would overflow every sync."""
+    if value is None or value == "":
+        return default
+    return as_whole(value, "native coin decimals", 0, MAX_DECIMALS)
+
+
+def _chain_id(value: Any) -> int:
+    """An EVM chain id (see chainlist.org): a whole number from 1."""
+    try:
+        return as_whole(value, "chain id", 1, MAX_CHAIN_ID)
+    except ValueError as e:
+        raise ValueError(f"{e} (see chainlist.org)")
 OVERRIDABLE = ("explorer_api", "explorer_key", "chainid_param")   # rpc_url: a secret "rpc_url:<id>" (it may carry a key)
 # Settings a built-in network accepts from the Networks table.
 EDITABLE = ("provider", "alchemy_network", "hidden", "rpc_url") + OVERRIDABLE
@@ -148,10 +167,7 @@ class NetworkRegistry:
         provider_id = str(data.get("provider") or "").strip()
         if provider_id:
             return self._save_custom(nid, data, provider_id)
-        try:
-            chain_id = int(data.get("chain_id"))
-        except (TypeError, ValueError):
-            raise ValueError("chain_id must be an integer")
+        chain_id = _chain_id(data.get("chain_id"))
         symbol = str(data.get("native_symbol", "")).strip().upper()
         if not symbol:
             raise ValueError("native_symbol is required")
@@ -159,8 +175,9 @@ class NetworkRegistry:
         rpc_url = str(data.get("rpc_url", "")).strip()
         if not explorer_api and not rpc_url and not (self.secrets and self.secrets.get(f"rpc_url:{nid}")):
             raise ValueError("give at least an explorer API URL or an RPC URL")
-        for url in (explorer_api, rpc_url):
-            if url and not url.startswith(("https://", "http://")):
+        # tx_url / address_url become links in the UI: only web addresses, never javascript:.
+        for url in (explorer_api, rpc_url, str(data.get("tx_url", "")).strip(), str(data.get("address_url", "")).strip()):
+            if url and not url.lower().startswith(("https://", "http://")):
                 raise ValueError("URLs must start with https://")
         cfg = {
             "name": str(data.get("name") or nid),
@@ -168,7 +185,7 @@ class NetworkRegistry:
             "chain_id": chain_id,
             "explorer_api": explorer_api,
             "explorer_key": str(data.get("explorer_key", "")).strip(),
-            "chainid_param": bool(data.get("chainid_param", "etherscan.io/v2" in explorer_api)),
+            "chainid_param": as_flag(data.get("chainid_param", "etherscan.io/v2" in explorer_api), "chainid_param"),
             "tx_url": str(data.get("tx_url", "")).strip(),
             "address_url": str(data.get("address_url", "")).strip(),
             "rpc_url": rpc_url,
@@ -176,7 +193,7 @@ class NetworkRegistry:
             "native": {
                 "symbol": symbol,
                 "name": str(data.get("native_name") or symbol),
-                "decimals": int(data.get("native_decimals") or 18),
+                "decimals": _native_decimals(data.get("native_decimals"), 18),
                 "coingecko": str(data.get("native_coingecko", "")).strip() or None,
                 "binance": str(data.get("native_binance", "")).strip().upper() or None,
             },
@@ -225,16 +242,14 @@ class NetworkRegistry:
             "native": {
                 "symbol": symbol,
                 "name": str(data.get("native_name") or symbol).strip(),
-                "decimals": int(data.get("native_decimals") or {"evm": 18, "bitcoin": 8, "stellar": 7, "cosmos": 6}[family]),
+                "decimals": _native_decimals(data.get("native_decimals"),
+                                             {"evm": 18, "bitcoin": 8, "stellar": 7, "cosmos": 6}[family]),
                 "coingecko": str(data.get("native_coingecko", "")).strip() or None,
                 "binance": str(data.get("native_binance", "")).strip().upper() or None,
             },
         }
         if family == "evm":
-            try:
-                cfg["chain_id"] = int(data.get("chain_id"))
-            except (TypeError, ValueError):
-                raise ValueError("chain id must be an integer (see chainlist.org)")
+            cfg["chain_id"] = _chain_id(data.get("chain_id"))
             if provider["type"] == "alchemy":
                 cfg["alchemy_network"] = str(data.get("alchemy_network") or "").strip()
                 if not re.match(r"^[a-z0-9-]{3,40}$", cfg["alchemy_network"]):
@@ -243,7 +258,7 @@ class NetworkRegistry:
             if rpc and not rpc.startswith(("https://", "http://")):
                 raise ValueError("the archive RPC URL must start with https://")
             cfg["rpc_url"] = rpc
-            cfg["l2"] = bool(data.get("l2"))
+            cfg["l2"] = as_flag(data.get("l2"), "l2")
         if family == "cosmos":
             cfg["bech32_prefix"] = str(data.get("bech32_prefix") or "").strip().lower()
             cfg["native_denom"] = str(data.get("native_denom") or "").strip()

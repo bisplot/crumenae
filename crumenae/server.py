@@ -33,7 +33,7 @@ from .prices import PriceService
 from .secrets import KNOWN as KNOWN_SECRETS
 from .settings import DEFAULTS
 from .timeutil import FiscalCalendar
-from .util import dstr, dumps, now, valid_amount, valid_ic_rate
+from .util import INT64_MAX, as_flag, as_whole, dstr, dumps, now, valid_amount, valid_ic_rate
 
 
 def _year(text: Any) -> int:
@@ -44,21 +44,12 @@ def _year(text: Any) -> int:
     return y
 
 
-INT64_MAX = 2 ** 63 - 1   # SQLite INTEGER
-
-
 def _int(value: Any, what: str, lo: int = 0, hi: int = INT64_MAX) -> int:
-    """A whole number from JSON or a query string, else 400. Only ASCII digits: str.isdigit()
-    accepts "²", which int() refuses, and a value beyond SQLite's 64 bits fails in the database."""
-    if isinstance(value, int) and not isinstance(value, bool):
-        n = value
-    elif isinstance(value, str) and re.fullmatch(r"[0-9]{1,19}", value.strip()):
-        n = int(value.strip())
-    else:
-        raise ApiError(400, f"{what} must be a whole number")
-    if not lo <= n <= hi:
-        raise ApiError(400, f"{what} must be between {lo} and {hi}")
-    return n
+    """util.as_whole as a 400: ASCII digits within SQLite's 64 bits."""
+    try:
+        return as_whole(value, what, lo, hi)
+    except ValueError as e:
+        raise ApiError(400, str(e))
 
 
 def _row_id(text: Any) -> Optional[int]:
@@ -67,18 +58,12 @@ def _row_id(text: Any) -> Optional[int]:
     return int(s) if re.fullmatch(r"[0-9]{1,19}", s) and int(s) <= INT64_MAX else None
 
 
-TRUE_WORDS, FALSE_WORDS = ("1", "true", "yes", "on"), ("0", "false", "no", "off", "")
-
-
 def _flag(value: Any, what: str) -> bool:
-    """A yes/no field: JSON true/false, 1/0 or the words "true"/"false" (so "false" is never true)."""
-    if value is None or isinstance(value, bool):
-        return bool(value)
-    if isinstance(value, int) and value in (0, 1):
-        return bool(value)
-    if isinstance(value, str) and value.strip().lower() in TRUE_WORDS + FALSE_WORDS:
-        return value.strip().lower() in TRUE_WORDS
-    raise ApiError(400, f"{what} must be true or false")
+    """util.as_flag as a 400: "false" is never true."""
+    try:
+        return as_flag(value, what)
+    except ValueError as e:
+        raise ApiError(400, str(e))
 
 
 def _text(value: Any, what: str) -> str:
@@ -643,6 +628,11 @@ class App:
         except OSError as e:
             self.ctx.log(f"wallets.csv not written: {e}", "error")
 
+    def _portfolio(self, query: Dict[str, str]) -> Optional[str]:
+        """The ?portfolio= of a request as stored ("client a" finds "Client A"), None for all of them.
+        An unknown name is a 400 (report.UnknownPortfolio), never an empty page or file."""
+        return report.resolve_portfolio(self.ctx, query.get("portfolio"))
+
     def _year_changed(self, year: int) -> None:
         """Refresh the files of a completed fiscal year after an edit."""
         if year <= self.ctx.calendar.last_completed_year(now()):
@@ -700,13 +690,13 @@ class App:
 
     # --- year-end, reports ---------------------------------------------------------------
     def year(self, year: int, query: Dict[str, str], **_: Any) -> Dict[str, Any]:
-        return views.year_detail(self.ctx, year, query.get("portfolio") or None)
+        return views.year_detail(self.ctx, year, self._portfolio(query))
 
     def report_json(self, year: int, query: Dict[str, str], **_: Any) -> Dict[str, Any]:
-        return report.build(self.ctx, year, query.get("portfolio") or None)
+        return report.build(self.ctx, year, self._portfolio(query))
 
     def report_file(self, year: int, name: str, query: Dict[str, str], **_: Any) -> "FileResponse":
-        y, pf = year, query.get("portfolio") or None
+        y, pf = year, self._portfolio(query)
         if name == "year_end_balances.csv":
             text = report.balances_csv(self.ctx, y, pf)
         elif name == "rw_crypto.csv":
@@ -722,7 +712,7 @@ class App:
         return FileResponse(data, f"{ctype}; charset=utf-8", f"TY{y}{report.portfolio_suffix(pf)}_{name}")
 
     def report_write(self, year: int, query: Dict[str, str], **_: Any) -> Dict[str, Any]:
-        folder = report.write_folder(self.ctx, year, query.get("portfolio") or None)
+        folder = report.write_folder(self.ctx, year, self._portfolio(query))
         return {"folder": str(folder)}
 
     def exports_list(self, **_: Any) -> Dict[str, Any]:
@@ -736,7 +726,7 @@ class App:
                     "complete": False}]}
 
     def export_file(self, name: str, query: Dict[str, str], **_: Any) -> "FileResponse":
-        text = exports.build_file(self.ctx, name, query.get("portfolio") or None)
+        text = exports.build_file(self.ctx, name, self._portfolio(query))
         if text is None:
             raise ApiError(404, "unknown export")
         return FileResponse(text.encode("utf-8-sig"), "text/csv; charset=utf-8", name)   # BOM: Excel shows € right
@@ -748,7 +738,7 @@ class App:
             return _int(v, k) if v else None   # "" = no filter; anything else must be a number
         return views.transactions(self.ctx, wallet_id=num("wallet"), year=num("year"),
                                   category=query.get("category") or None, q=query.get("q") or None,
-                                  portfolio=query.get("portfolio") or None, limit=num("limit") or 200,
+                                  portfolio=self._portfolio(query), limit=num("limit") or 200,
                                   offset=num("offset") or 0, lost=query.get("lost") == "1")
 
     def update_transaction(self, mid: str, body: Any, **_: Any) -> Dict[str, Any]:
@@ -849,11 +839,11 @@ class App:
         return self.get_manual(wid=str(w["id"]), query={})
 
     def dashboard(self, query: Dict[str, str], **_: Any) -> Dict[str, Any]:
-        return views.dashboard(self.ctx, query.get("portfolio") or None)
+        return views.dashboard(self.ctx, self._portfolio(query))
 
     def history(self, query: Dict[str, str], **_: Any) -> Dict[str, Any]:
         from . import history
-        return history.series(self.ctx, query.get("portfolio") or None)
+        return history.series(self.ctx, self._portfolio(query))
 
     # --- reset -----------------------------------------------------------------------
     def reset_phrase(self, **_: Any) -> Dict[str, Any]:

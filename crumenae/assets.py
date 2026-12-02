@@ -136,8 +136,15 @@ def update_mapping(ctx, key: str, data: Dict[str, Any]) -> Dict[str, Any]:
             raise ValueError(f"{field} must be text")
     cg = (data.get("coingecko_id", row["coingecko_id"]) or "").strip() or None
     bn = (data.get("binance_symbol", row["binance_symbol"]) or "").strip().upper() or None
+    # Both go into price API URLs: the shape of a real id, never a 5,000-character string or a path.
+    if "coingecko_id" in data and cg and not re.fullmatch(r"[a-z0-9._-]{1,100}", cg.lower()):
+        raise ValueError("CoinGecko id: the API id shown on the coin's page, e.g. usd-coin")
+    if "binance_symbol" in data and bn and not re.fullmatch(r"[A-Z0-9]{1,20}", bn):
+        raise ValueError("Binance symbol: letters and digits, e.g. BTC")
+    cg = cg.lower() if cg and "coingecko_id" in data else cg
     symbol = (data.get("symbol", row["symbol"]) or row["symbol"]).strip()[:24]
-    if status in ("unmapped", "known") and (cg != row["coingecko_id"] or bn != row["binance_symbol"]):
+    # "mapped" too: clearing both ids must bring back "unmapped" (and its ⛔ flag at year-end).
+    if status in ("unmapped", "known", "mapped") and (cg != row["coingecko_id"] or bn != row["binance_symbol"]):
         status = "mapped" if (cg or bn) else "unmapped"
     ctx.db.execute(
         "UPDATE assets SET coingecko_id=?, binance_symbol=?, symbol=?, status=?, updated_at=? WHERE key=?",

@@ -67,6 +67,47 @@ def round_eur(value: Optional[Decimal]) -> Optional[Decimal]:
     return value.quantize(Decimal("0.01"), rounding=decimal.ROUND_HALF_UP)
 
 
+INT64_MAX = 2 ** 63 - 1   # SQLite INTEGER
+TRUE_WORDS, FALSE_WORDS = ("1", "true", "yes", "on"), ("0", "false", "no", "off", "")
+
+
+def as_whole(value: Any, what: str, lo: int = 0, hi: int = INT64_MAX) -> int:
+    """A whole number from JSON or text, else ValueError. ASCII digits only (str.isdigit() accepts
+    "²", which int() refuses); true/false and 18.7 are not numbers here (int() would take them)."""
+    if isinstance(value, int) and not isinstance(value, bool):
+        n = value
+    elif isinstance(value, str) and re.fullmatch(r"[0-9]{1,19}", value.strip()):
+        n = int(value.strip())
+    else:
+        raise ValueError(f"{what} must be a whole number")
+    if not lo <= n <= hi:
+        raise ValueError(f"{what} must be between {lo} and {hi}")
+    return n
+
+
+def as_flag(value: Any, what: str) -> bool:
+    """A yes/no field: JSON true/false, 1/0 or the words "true"/"false" ("false" is never true,
+    as bool("false") would be), else ValueError."""
+    if value is None or isinstance(value, bool):
+        return bool(value)
+    if isinstance(value, int) and value in (0, 1):
+        return bool(value)
+    if isinstance(value, str) and value.strip().lower() in TRUE_WORDS + FALSE_WORDS:
+        return value.strip().lower() in TRUE_WORDS
+    raise ValueError(f"{what} must be true or false")
+
+
+def as_text(value: Any, what: str, limit: Optional[int] = None) -> str:
+    """A text field: a string (stripped, cut to `limit`) or "" for null, else ValueError: str() would
+    store a number or an object as "{'a': 1}"."""
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise ValueError(f"{what} must be text")
+    value = value.strip()
+    return value[:limit] if limit else value
+
+
 MAX_AMOUNT_EXP, MIN_AMOUNT_EXP, MAX_AMOUNT_DIGITS = 30, -36, 60
 
 

@@ -6,7 +6,7 @@ Each category maps to a tax treatment (Italian rules, see docs/METHODOLOGY.md):
 from __future__ import annotations
 
 from collections import defaultdict
-from typing import Dict, List, Set, Tuple
+from typing import Dict, List, Optional, Set, Tuple
 
 from .util import D
 
@@ -80,7 +80,7 @@ def _category(r, own, linked, legs) -> str:
     return "deposit" if r["kind"] == "in" else "withdrawal"
 
 
-def set_category(ctx, movement_id: int, category: str, note: str = None) -> None:
+def set_category(ctx, movement_id: int, category: str, note: Optional[str] = None) -> None:
     if category not in CATEGORIES and category != "auto":
         raise ValueError(f"unknown category '{category}'")
     if category == "auto":
