@@ -10,7 +10,7 @@ Everything happens in **Settings**:
   cheap call. The key is stored as the secret `<provider id>_api_key` (OS keychain or
   `data/secrets.json`); its limits are the rate-limit entry with the same id.
 - **Networks → + Add network**: id, name, the provider that reads it, chain id (EVM), Alchemy
-  name (Alchemy providers), native coin (symbol, decimals, CoinGecko id, Binance ticker),
+  name (Alchemy providers), native coin (symbol, decimals 0–36, CoinGecko id, Binance ticker),
   explorer links. Or change the provider of an existing chain in the table, or hide it.
 
 Supported types (`crumenae/providers.py: TYPES`):

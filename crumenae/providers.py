@@ -14,6 +14,8 @@ import re
 import urllib.parse
 from typing import Any, Dict, List, Optional
 
+from .util import as_flag, as_text
+
 # type -> how networks served by it are read. "family" decides which networks can use it;
 # "adapter" is the code that talks to it; "custom" = can be added from the UI.
 TYPES: Dict[str, Dict[str, Any]] = {
@@ -146,22 +148,27 @@ def slug(name: str, taken: set) -> str:
 
 def clean(data: Dict[str, Any], existing: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """Validate a custom provider from the UI."""
-    ptype = str(data.get("type") or (existing or {}).get("type") or "")
+    old = existing or {}
+    # Text must be text and yes/no fields true/false: str() stored an object as "{'a': 1}" and
+    # bool("false") is True.
+    ptype = as_text(data.get("type"), "type") or str(old.get("type") or "")
     if ptype not in TYPES or not TYPES[ptype]["custom"]:
         raise ValueError("choose a provider type: " + ", ".join(k for k, t in TYPES.items() if t["custom"]))
-    name = str(data.get("name") or (existing or {}).get("name") or "").strip()[:60]
+    name = as_text(data.get("name"), "name", 60) or str(old.get("name") or "").strip()[:60]
     if not name:
         raise ValueError("give the provider a name")
-    url = str(data.get("base_url") or (existing or {}).get("base_url") or TYPES[ptype]["default_url"]).strip()
-    if not url.startswith(("https://", "http://")):
+    url = as_text(data.get("base_url"), "base_url") or str(old.get("base_url") or TYPES[ptype]["default_url"]).strip()
+    if not url.lower().startswith(("https://", "http://")):
         raise ValueError("the base URL must start with https://")
     if ptype == "alchemy" and "{network}" not in url:
         raise ValueError("an Alchemy-compatible URL contains {network}, e.g. https://{network}.g.alchemy.com/v2")
     out = {"name": name, "type": ptype, "base_url": url.rstrip("/"),
-           "needs_key": bool(data.get("needs_key", (existing or {}).get("needs_key", ptype != "esplora"))),
-           "hint": str(data.get("hint", (existing or {}).get("hint") or ""))[:200],
-           "link": str(data.get("link", (existing or {}).get("link") or ""))[:200]}
+           "needs_key": as_flag(data.get("needs_key", old.get("needs_key", ptype != "esplora")), "needs_key"),
+           "hint": as_text(data["hint"], "hint", 200) if "hint" in data else str(old.get("hint") or "")[:200],
+           "link": as_text(data["link"], "link", 200) if "link" in data else str(old.get("link") or "")[:200]}
+    if out["link"] and not out["link"].lower().startswith(("https://", "http://")):
+        raise ValueError("the link must start with https://")
     if ptype == "etherscan":
-        out["chainid_param"] = bool(data.get("chainid_param", (existing or {}).get("chainid_param",
-                                                                                   "/v2/" in url)))
+        out["chainid_param"] = as_flag(data.get("chainid_param", old.get("chainid_param", "/v2/" in url)),
+                                       "chainid_param")
     return out

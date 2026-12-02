@@ -22,6 +22,10 @@ Common rules: UTF-8 with a byte order mark (so Excel shows € and other symbols
 precision, EUR values with exactly 2 decimals, `network` is the network id (`ethereum`, `bsc`,
 `solana`, `tron`, `bitcoin`, `binance`, `manual`, or a custom id). An empty cell means unknown.
 
+A download for one portfolio (`/api/exports/<file>?portfolio=…`) matches the name ignoring case
+and surrounding spaces, as the report does; a name no wallet belongs to is refused (HTTP 400),
+never answered with an empty file.
+
 ### `wallets.csv`
 
 One row per wallet: `wallet, network, address, platform`.
