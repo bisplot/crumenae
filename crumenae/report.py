@@ -18,6 +18,40 @@ from .timeutil import iso_utc
 from .util import csv_text, D, ZERO, dstr, now, round_eur
 
 
+class UnknownPortfolio(ValueError):
+    """A report asked for a portfolio no wallet belongs to: an empty report would look like
+    "nothing to declare"."""
+
+
+def resolve_portfolio(ctx, portfolio: Optional[str]) -> Optional[str]:
+    """The portfolio as stored ("Client A" for "client a" or "Client A "), None for all of them,
+    UnknownPortfolio if no wallet belongs to it."""
+    if portfolio is None or not str(portfolio).strip():
+        return None
+    known = [r["portfolio"] for r in ctx.db.query("SELECT DISTINCT portfolio FROM wallets ORDER BY portfolio")]
+    if portfolio in known:
+        return portfolio
+    want = str(portfolio).strip().casefold()
+    same = [p for p in known if p.strip().casefold() == want]
+    if len(same) == 1:
+        return same[0]
+    raise UnknownPortfolio(f"unknown portfolio '{portfolio}' (known: {', '.join(known) or 'none'})")
+
+
+def report_flags(ctx, year: int, wallets_out: List[Dict[str, Any]]) -> List[str]:
+    """Flags on the whole report: a year with no year-end values must never read as "nothing held"."""
+    cal = ctx.calendar
+    flags: List[str] = []
+    if year > cal.last_completed_year(now()):
+        flags.append(f"⛔ TY{year} is not over: it closes at {cal.iso_local(cal.cutoff(year))}")
+    elif not yearend.rows_for_year(ctx, year):
+        flags.append(f"⛔ No year-end values for TY{year}: the year is before the first fiscal year "
+                     "(Settings) or \"Recompute year-end\" has not been run")
+    if not wallets_out:
+        flags.append("⛔ No wallets in this report")
+    return flags
+
+
 def _value_at(ctx, prices: PriceService, balances: Dict[str, Decimal], ts: int,
               all_assets: Dict[str, Dict]) -> Tuple[Optional[Decimal], List[str]]:
     total = ZERO
@@ -54,6 +88,7 @@ def _year_values(ctx, year: int) -> Dict[int, Dict[str, Any]]:
 
 
 def build(ctx, year: int, portfolio: Optional[str] = None, prices: Optional[PriceService] = None) -> Dict[str, Any]:
+    portfolio = resolve_portfolio(ctx, portfolio)
     prices = prices or PriceService(ctx)
     cal = ctx.calendar
     cutoff, opening = cal.cutoff(year), cal.cutoff(year - 1)
@@ -126,7 +161,8 @@ def build(ctx, year: int, portfolio: Optional[str] = None, prices: Optional[Pric
         "fiscal_year": year, "timezone": ctx.settings.get("timezone"),
         "opening_cutoff": opening, "closing_cutoff": cutoff,
         "opening_local": cal.iso_local(opening), "closing_local": cal.iso_local(cutoff),
-        "days_in_year": days_in_year, "ic_rate": dstr(ic_rate),
+        "days_in_year": days_in_year, "ic_rate": dstr(ic_rate), "portfolio": portfolio,
+        "flags": report_flags(ctx, year, wallets_out),
         "wallets": wallets_out,
         "totals": {
             "initial_value_eur": dstr(sum((D(w["initial_value_eur"]) for w in held if w["initial_value_eur"]), ZERO)),
@@ -143,6 +179,7 @@ def _csv(header: List[str], rows: List[List[Any]]) -> str:
 
 
 def balances_csv(ctx, year: int, portfolio: Optional[str] = None) -> str:
+    portfolio = resolve_portfolio(ctx, portfolio)
     wallets = {w["id"]: w for w in ctx.wallets(portfolio=portfolio)}
     rows = []
     for fy, label in ((year - 1, "opening"), (year, "closing")):
@@ -173,6 +210,7 @@ def rw_csv(report: Dict[str, Any]) -> str:
 
 
 def transactions_csv(ctx, year: int, portfolio: Optional[str] = None) -> str:
+    portfolio = resolve_portfolio(ctx, portfolio)
     cal = ctx.calendar
     wallets = {w["id"]: w for w in ctx.wallets(portfolio=portfolio)}
     rows = []
@@ -198,6 +236,11 @@ def evidence_md(ctx, report: Dict[str, Any]) -> str:
         f"Opening balances at {report['opening_local']}, closing balances at {report['closing_local']} "
         f"({report['timezone']}). All values in EUR at the time of each balance.",
         "",
+    ]
+    if report.get("portfolio"):
+        lines += [f"Portfolio: {report['portfolio']}.", ""]
+    lines += [f"**{f}**" for f in report.get("flags") or []] + ([""] if report.get("flags") else [])
+    lines += [
         "## Wallets",
         "",
         "| Slot | Wallet | Network | Opening source | Closing source | Days | Initial € | Final € | IC € |",
@@ -222,7 +265,7 @@ def evidence_md(ctx, report: Dict[str, Any]) -> str:
                      f"{iso_utc(r['price_ts']) if r['price_ts'] else '—'} |")
     flags = [(w["label"], n) for w in report["wallets"] if w["held"] for n in w["notes"]]
     lines += ["", "## Open flags", ""]
-    lines += [f"- {label}: {n}" for label, n in flags] or ["- none"]
+    lines += [f"- {n}" for n in report.get("flags") or []] + [f"- {label}: {n}" for label, n in flags] or ["- none"]
     syncs = ctx.db.query("SELECT label, network, last_sync_at, last_error FROM wallets ORDER BY id")
     lines += ["", "## Data pulls", ""]
     for s in syncs:
@@ -242,6 +285,7 @@ def portfolio_suffix(portfolio: Optional[str]) -> str:
 
 
 def write_folder(ctx, year: int, portfolio: Optional[str] = None) -> Path:
+    portfolio = resolve_portfolio(ctx, portfolio)   # "client a" → the "Client A" folder; unknown → error
     report = build(ctx, year, portfolio)
     folder = ctx.data_dir / "reports" / f"crypto_report_TY{year}{portfolio_suffix(portfolio)}"
     folder.mkdir(parents=True, exist_ok=True)

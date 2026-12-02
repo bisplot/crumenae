@@ -67,6 +67,26 @@ def round_eur(value: Optional[Decimal]) -> Optional[Decimal]:
     return value.quantize(Decimal("0.01"), rounding=decimal.ROUND_HALF_UP)
 
 
+MAX_AMOUNT_EXP, MIN_AMOUNT_EXP, MAX_AMOUNT_DIGITS = 30, -36, 60
+
+
+def valid_amount(value: Any) -> Optional[Decimal]:
+    """A quantity typed by the user as a Decimal, or None if it is not a number ≥ 0 a wallet can
+    hold. Beyond 10^30 units, below 10^-36 or past 60 significant digits it is a typo, and it
+    would break the EUR arithmetic (Decimal overflow) or store a megabyte-long string ("1e999999")."""
+    try:
+        amount = Decimal(str(value).strip().replace(",", "."))
+    except (InvalidOperation, ValueError):
+        return None
+    if not amount.is_finite() or amount < 0:
+        return None
+    if amount == 0:
+        return Decimal(0)
+    if not MIN_AMOUNT_EXP <= amount.adjusted() <= MAX_AMOUNT_EXP or len(amount.as_tuple().digits) > MAX_AMOUNT_DIGITS:
+        return None
+    return amount
+
+
 def valid_ic_rate(value: Any) -> Optional[Decimal]:
     """The IC rate as a Decimal if it is a finite number between 0 and 0.1 (0.002 = 0.2%), else None.
     A comma decimal ("0,002") is accepted."""
