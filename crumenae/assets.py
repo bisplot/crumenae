@@ -5,6 +5,7 @@ import re
 from typing import Any, Dict, Iterable, Optional
 
 from .models import AssetInfo
+from .prices import forget_misses, identity
 from .util import now
 
 # Statuses set by you, never overwritten by a sync. "ghost": a real token that can no longer
@@ -157,4 +158,7 @@ def update_mapping(ctx, key: str, data: Dict[str, Any]) -> Dict[str, Any]:
     ctx.mark_yearend_stale(f"price mapping of {symbol} changed")
     ctx.db.execute("UPDATE movements SET price_eur=NULL, value_eur=NULL, price_source=NULL WHERE asset_key=?",
                    (key,))
-    return get(ctx, key)
+    new = get(ctx, key)
+    for ident in {identity(row), identity(new)} - {None}:
+        forget_misses(ctx, ident)   # the new mapping may have prices the old one had not
+    return new

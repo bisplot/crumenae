@@ -22,6 +22,14 @@ class PriceResult:
 
 
 GHOST_SOURCE = "ghost (no market)"
+MISS_PREFIX = "price_miss:"   # meta key: price_miss:<identity>:<ts> -> when no provider had it
+
+
+def forget_misses(ctx, ident: Optional[str] = None) -> None:
+    """Ask again for the historical prices no provider had: those of one price identity (its
+    mapping changed), or all of them (price providers, plan or keys changed)."""
+    prefix = MISS_PREFIX + (f"{ident}:" if ident else "")
+    ctx.db.execute("DELETE FROM meta WHERE substr(key, 1, ?) = ?", (len(prefix), prefix))
 
 
 def ghost_price(ts: int) -> PriceResult:
@@ -107,14 +115,20 @@ class PriceService:
             return PriceResult(None, "offline", None, "price not in cache")
         if (ident, ts) in self._missed:
             return PriceResult(None, "unavailable", None, "no provider returned a price")
+        if self._known_miss(ident, ts):
+            return PriceResult(None, "unavailable", None,
+                               f"no provider had a price at this time (asked in the last {self.HISTORY_MISS_DAYS} days)")
         notes: List[str] = []
+        asked = failed = False
         for name in self.ctx.settings.get("historical_price_providers") or []:
             provider = self.providers.get(name)
             if not provider or not provider.can_price(asset):
                 continue
+            asked = True
             try:
                 r = provider.price_at(asset, ts)
             except AdapterError as e:
+                failed = True
                 notes.append(str(e))
                 continue
             if r and r.price is not None:
@@ -122,7 +136,17 @@ class PriceService:
                 return r
             notes.append(f"{name}: no price at that time")
         self._missed.add((ident, ts))
+        if asked and not failed:   # every provider answered "no price": not asked again for a while
+            self.ctx.db.set_meta(f"{MISS_PREFIX}{ident}:{ts}", str(now()))
         return PriceResult(None, "unavailable", None, "; ".join(notes) or "no provider can price this asset")
+
+    # A historical price no provider has is remembered, so each sync does not ask again for it;
+    # an error (network, refusal) is not remembered. forget_misses() clears them early.
+    HISTORY_MISS_DAYS = 7
+
+    def _known_miss(self, ident: str, ts: int) -> bool:
+        raw = self.ctx.db.get_meta(f"{MISS_PREFIX}{ident}:{ts}")
+        return bool(raw) and now() - int(raw) < self.HISTORY_MISS_DAYS * 86400
 
     def _fiat(self, ident: str, currency: str, ts: int) -> PriceResult:
         if currency == "EUR":
