@@ -86,6 +86,9 @@ class PriceTest(unittest.TestCase):
         self.assertIn("ECB USD/EUR 1.1800 (2025-12-31)", r.source)
 
     def test_coingecko_fallback_takes_last_point_before_cutoff(self):
+        # Pro plan: the cutoff stays readable once it is more than 365 days old.
+        self.ctx.secrets.set("coingecko_api_key", "test-key")
+        self.ctx.settings.set("coingecko_plan", "pro")
         r = PriceService(self.ctx).price_at(asset(self.ctx, "ethereum:0x1abaea1f7c830bd89acc67ec4af516284b1bc33c"), CUT_2025)
         self.assertEqual(r.price, Decimal("0.9512"))
         self.assertEqual(r.price_ts, CUT_2025 - 120)

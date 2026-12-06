@@ -29,7 +29,7 @@ from . import providers as providers_mod
 from .adapters import ADAPTERS, get_adapter
 from .context import Context
 from .paths import WEB_DIR
-from .prices import PriceService
+from .prices import PriceService, forget_misses
 from .secrets import KNOWN as KNOWN_SECRETS
 from .settings import DEFAULTS
 from .timeutil import FiscalCalendar
@@ -274,6 +274,8 @@ class App:
         for key, value in clean.items():
             if key in YEAREND_SETTINGS and value != s.get(key):
                 affects_yearend.append(key.replace("_", " "))
+            if key in PRICE_SETTINGS and value != s.get(key):
+                forget_misses(self.ctx)   # other providers or plan: ask again for missing prices
             s.set(key, value)
         if affects_yearend:
             self.ctx.mark_yearend_stale("settings changed: " + ", ".join(affects_yearend))
@@ -321,6 +323,8 @@ class App:
             if value and is_url and not value.lower().startswith(("https://", "http://")):
                 raise ApiError(400, f"{name} must be a URL")
             self.ctx.secrets.set(name, value or None)
+            if name in PRICE_SECRETS:
+                forget_misses(self.ctx)   # a new price key may read prices the old one could not
         return self.get_settings()
 
     # --- networks ------------------------------------------------------------------
@@ -936,6 +940,9 @@ class App:
 # Settings whose change alters year-end values (they then need a recompute).
 YEAREND_SETTINGS = ("timezone", "fiscal_year_end", "first_fiscal_year", "historical_price_providers",
                     "usd_to_eur", "snapshot_tolerance_seconds")
+# Settings and keys that change which historical prices exist: remembered misses are cleared.
+PRICE_SETTINGS = ("historical_price_providers", "coingecko_plan")
+PRICE_SECRETS = ("coingecko_api_key", "coinmarketcap_api_key")
 
 
 RESET_WORDS = (

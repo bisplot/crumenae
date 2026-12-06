@@ -9,10 +9,12 @@ from typing import Any, Dict, Optional, Tuple
 
 from ..http import HttpError
 from ..models import AdapterError
+from ..util import now
 from . import PriceResult
 
 PUBLIC = "https://api.coingecko.com/api/v3"
 PRO = "https://pro-api.coingecko.com/api/v3"
+HISTORY_DAYS = 364   # without a Pro key: the past 365 days only (one day of margin)
 
 
 class CoinGeckoPrices:
@@ -41,7 +43,13 @@ class CoinGeckoPrices:
     def can_price(self, asset: Dict) -> bool:
         return bool(asset.get("coingecko_id"))
 
+    def full_history(self) -> bool:
+        """Only a Pro key reads prices older than HISTORY_DAYS (Demo and no key are refused)."""
+        return bool(self.ctx.secrets.get("coingecko_api_key")) and self.ctx.settings.get("coingecko_plan") == "pro"
+
     def price_at(self, asset: Dict, ts: int) -> Optional[PriceResult]:
+        if not self.full_history() and ts < now() - HISTORY_DAYS * 86400:
+            return None   # beyond the plan's history: not asked (the call would be refused)
         cg = asset["coingecko_id"]
         data = self._get(f"/coins/{cg}/market_chart/range",
                          {"vs_currency": "eur", "from": ts - 2 * 3600, "to": ts + 60})
@@ -65,8 +73,8 @@ class CoinGeckoPrices:
         day at 00:00 UTC for ranges over 90 days: the point of day D+1 is the close of day D). Without
         a Pro key only the last 365 days are available."""
         cg = asset["coingecko_id"]
-        if not (self.ctx.secrets.get("coingecko_api_key") and self.ctx.settings.get("coingecko_plan") == "pro"):
-            start = max(start, date.today() - timedelta(days=364))
+        if not self.full_history():
+            start = max(start, date.today() - timedelta(days=HISTORY_DAYS))
         if start > end:
             return {}, ""
         lo = int(datetime(start.year, start.month, start.day, tzinfo=timezone.utc).timestamp()) + 60
